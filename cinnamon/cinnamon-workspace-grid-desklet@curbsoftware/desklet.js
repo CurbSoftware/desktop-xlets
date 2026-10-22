@@ -96,6 +96,7 @@ MyDesklet.prototype = {
         this._dragBeginId = 0;
         this._dragEndId = 0;
         this._dragCancelId = 0;
+        this._previewRefreshTimeout = null;
         this.scroll_id = null;
         this.ws_name_id = null;
         this._lastSwitchTime = 0;
@@ -149,6 +150,10 @@ MyDesklet.prototype = {
         if (this._rebuildTimeout) {
             Mainloop.source_remove(this._rebuildTimeout);
             this._rebuildTimeout = null;
+        }
+        if (this._previewRefreshTimeout) {
+            Mainloop.source_remove(this._previewRefreshTimeout);
+            this._previewRefreshTimeout = null;
         }
         if (this.scroll_id) {
             this.mainContainer.disconnect(this.scroll_id);
@@ -348,6 +353,10 @@ MyDesklet.prototype = {
             this._destroyTileMenu();
             this._destroyTooltips();
             this._previewSignals.disconnectAllSignals();
+            if (this._previewRefreshTimeout) {
+                Mainloop.source_remove(this._previewRefreshTimeout);
+                this._previewRefreshTimeout = null;
+            }
             this.mainContainer.destroy_all_children();
 
             /* reset list & compute target dimensions */
@@ -498,6 +507,16 @@ MyDesklet.prototype = {
             /* Copy layoutManager x/y/width/height. Do not re-query work
              * areas by monitor.index: logical vs xinerama indices diverge
              * on some multi-monitor boxes and stack or drop screens. */
+            const clipPreview = function (rect) {
+                if (typeof PreviewGeometry.clipToBounds === "function")
+                    return PreviewGeometry.clipToBounds(
+                        rect, previewWidth, previewHeight);
+                return PreviewGeometry.projectRectInto(rect, {
+                    x: 0, y: 0, width: previewWidth, height: previewHeight
+                }, {
+                    x: 0, y: 0, width: previewWidth, height: previewHeight
+                });
+            };
             const monitorAreas = PreviewGeometry.copyRects(
                 Main.layoutManager.monitors);
             const desktop = PreviewGeometry.boundingRect(monitorAreas) ||
@@ -507,8 +526,8 @@ MyDesklet.prototype = {
                 return preview;
 
             for (let monitorIndex = 0; monitorIndex < monitorAreas.length; monitorIndex++) {
-                const monitorRect = PreviewGeometry.projectRectInto(
-                    monitorAreas[monitorIndex], desktop, viewport);
+                const monitorRect = clipPreview(PreviewGeometry.projectRectInto(
+                    monitorAreas[monitorIndex], desktop, viewport));
                 if (!monitorRect)
                     continue;
                 const monitorActor = new St.Widget({
@@ -519,6 +538,8 @@ MyDesklet.prototype = {
                     width: monitorRect.width,
                     height: monitorRect.height
                 });
+                monitorActor.set_size(monitorRect.width, monitorRect.height);
+                monitorActor.set_position(monitorRect.x, monitorRect.y);
                 preview.add_child(monitorActor);
             }
 
@@ -528,8 +549,8 @@ MyDesklet.prototype = {
                 Math.floor(Math.min(previewWidth, previewHeight) * 0.16)));
             for (let i = 0; i < windows.length; i++) {
                 const win = windows[i];
-                const rect = PreviewGeometry.projectRectInto(
-                    win.get_buffer_rect(), desktop, viewport);
+                const rect = clipPreview(PreviewGeometry.projectRectInto(
+                    win.get_buffer_rect(), desktop, viewport));
                 if (!rect)
                     continue;
 
@@ -547,9 +568,11 @@ MyDesklet.prototype = {
                     width: rect.width,
                     height: rect.height
                 });
+                windowActor.set_size(rect.width, rect.height);
+                windowActor.set_position(rect.x, rect.y);
                 preview.add_child(windowActor);
 
-                const iconBox = PreviewGeometry.iconRect(rect, iconSize);
+                const iconBox = clipPreview(PreviewGeometry.iconRect(rect, iconSize));
                 if (!iconBox)
                     continue;
                 const app = tracker.get_window_app(win);
@@ -825,26 +848,81 @@ MyDesklet.prototype = {
         if (this.displayType !== "visual")
             return;
 
-        this._previewSignals.connect(global.display, 'notify::focus-window', this._queuePreviewRefresh, this);
+        /* Match the native workspace switcher: do not rebuild on every
+         * window's position/size ticks. That path destroyed the whole grid
+         * ~20 times a second while a window moved and could blank QEMU
+         * displays. Only the focused window is tracked for live motion. */
+        this._previewSignals.connect(global.display, 'notify::focus-window',
+            this._queuePreviewRefresh, this);
         const count = this._getWorkspaceCount();
         for (let i = 0; i < count; i++) {
             const workspace = global.workspace_manager.get_workspace_by_index(i);
             if (!workspace)
                 continue;
-            this._previewSignals.connect(workspace, 'window-added', this._queuePreviewRefresh, this);
-            this._previewSignals.connect(workspace, 'window-removed', this._queuePreviewRefresh, this);
+            this._previewSignals.connect(workspace, 'window-added',
+                this._queuePreviewRefresh, this);
+            this._previewSignals.connect(workspace, 'window-removed',
+                this._queuePreviewRefresh, this);
             const windows = workspace.list_windows();
-            for (let j = 0; j < windows.length; j++) {
-                const win = windows[j];
-                this._previewSignals.connect(win, 'position-changed', this._queuePreviewRefresh, this);
-                this._previewSignals.connect(win, 'size-changed', this._queuePreviewRefresh, this);
-                this._previewSignals.connect(win, 'notify::minimized', this._queuePreviewRefresh, this);
-            }
+            for (let j = 0; j < windows.length; j++)
+                this._previewSignals.connect(windows[j], 'notify::minimized',
+                    this._queuePreviewRefresh, this);
+        }
+        const focus = global.display.focus_window;
+        if (focus) {
+            this._previewSignals.connect(focus, 'position-changed',
+                this._queuePreviewRefresh, this);
+            this._previewSignals.connect(focus, 'size-changed',
+                this._queuePreviewRefresh, this);
         }
     },
 
     _queuePreviewRefresh: function () {
-        this._onWorkspacesChanged(50);
+        if (this._previewRefreshTimeout) {
+            Mainloop.source_remove(this._previewRefreshTimeout);
+            this._previewRefreshTimeout = null;
+        }
+        this._previewRefreshTimeout = Mainloop.timeout_add(MIN_SWITCH_INTERVAL_MS, () => {
+            this._previewRefreshTimeout = null;
+            this._refreshPreviews();
+            return false;
+        });
+    },
+
+    _refreshPreviews: function () {
+        try {
+            if (this.displayType !== "visual")
+                return;
+            this._previewSignals.disconnectAllSignals();
+            for (let i = 0; i < this.buttons.length; i++) {
+                const button = this.buttons[i];
+                if (typeof button.index !== "number" || button.index < 0)
+                    continue;
+                const content = button.get_child();
+                if (!content)
+                    continue;
+                const children = content.get_children();
+                let previewWidth = 0;
+                let previewHeight = 0;
+                for (let k = children.length - 1; k >= 0; k--) {
+                    const child = children[k];
+                    if (!child.get_style_class_name ||
+                            child.get_style_class_name() !== "curb-workspace-grid-preview")
+                        continue;
+                    previewWidth = child.width;
+                    previewHeight = child.height;
+                    content.remove_child(child);
+                    child.destroy();
+                }
+                const preview = this._createWorkspacePreview(
+                    button.index, previewWidth, previewHeight);
+                if (preview)
+                    content.insert_child_at_index(preview, 0);
+            }
+            this._connectPreviewSignals();
+        } catch (e) {
+            global.logError(uuid + " preview refresh failed: " + e);
+        }
     },
 
     _onWorkspacesChanged: function (delay) {

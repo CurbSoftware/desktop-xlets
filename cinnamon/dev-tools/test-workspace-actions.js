@@ -250,6 +250,17 @@ eq("icon centered when it fits",
     { x: 24, y: 14, width: 12, height: 12 });
 eq("icon omitted when too large",
     Geometry.iconRect({ x: 10, y: 10, width: 8, height: 20 }, 12), null);
+eq("clip drops a rectangle outside the preview",
+    Geometry.clipToBounds({ x: 400, y: 0, width: 50, height: 50 }, 200, 100), null);
+eq("clip trims a rectangle that overruns the preview",
+    Geometry.clipToBounds({ x: 150, y: -10, width: 80, height: 40 }, 200, 100),
+    { x: 150, y: 0, width: 50, height: 30 });
+eq("clip keeps an in-bounds rectangle",
+    Geometry.clipToBounds({ x: 10, y: 20, width: 30, height: 40 }, 200, 100),
+    { x: 10, y: 20, width: 30, height: 40 });
+eq("oversized desktop rect cannot fill past the preview",
+    Geometry.clipToBounds({ x: 0, y: 0, width: 3840, height: 1080 }, 274, 206),
+    { x: 0, y: 0, width: 274, height: 206 });
 
 function mappedMonitors(monitors, previewWidth, previewHeight) {
     const areas = Geometry.copyRects(monitors);
