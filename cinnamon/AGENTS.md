@@ -37,7 +37,9 @@ python3 dev-tools/release-assets.py
 
 The release directory defaults to `published/curbxlets-release/v<version>`.
 Cinnamon xlet ZIPs include every shipped xlet, including ones deliberately
-not submitted to Spices.
+not submitted to Spices. Preview the upload with
+`./cinnamon/dev-tools/publish-release.sh <release-dir> --dry-run`; add
+`--yes` only when the release is ready.
 
 Do not install, run, or test the patched core on the development desktop.
 Use a Linux Mint 22.3 VM and follow `core/cinnamon-6.6.9/ACCEPTANCE.md`.
