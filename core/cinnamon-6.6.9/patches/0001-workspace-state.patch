@@ -1,9 +1,9 @@
 diff --git a/js/ui/workspaceState.js b/js/ui/workspaceState.js
 new file mode 100644
-index 0000000..b50168c
+index 0000000..8c63b57
 --- /dev/null
 +++ b/js/ui/workspaceState.js
-@@ -0,0 +1,212 @@
+@@ -0,0 +1,239 @@
 +// -*- mode: js; js-indent-level: 4; indent-tabs-mode: nil -*-
 +/**
 + * FILE:workspaceState.js
@@ -216,12 +216,39 @@ index 0000000..b50168c
 +    }
 +    return out;
 +}
++
++function globalVisibilityPrefix(workspaceId, uuid, appletId) {
++    return String(workspaceId) + ":" + String(uuid).replace("!", "") +
++        ":" + String(appletId) + ":";
++}
++
++function isGlobalAppletHiddenIn(entries, workspaceId, uuid, appletId) {
++    let prefix = globalVisibilityPrefix(workspaceId, uuid, appletId);
++    for (let i = 0; i < (entries || []).length; i++) {
++        if (String(entries[i]).indexOf(prefix) === 0 &&
++                String(entries[i]).endsWith(":hidden"))
++            return true;
++    }
++    return false;
++}
++
++function setGlobalVisibility(entries, workspaceId, uuid, appletId, visible) {
++    let prefix = globalVisibilityPrefix(workspaceId, uuid, appletId);
++    let kept = [];
++    for (let i = 0; i < (entries || []).length; i++) {
++        if (String(entries[i]).indexOf(prefix) !== 0)
++            kept.push(entries[i]);
++    }
++    if (!visible)
++        kept.push(prefix + "hidden");
++    return kept;
++}
 diff --git a/tests/unit/workspace-state.js b/tests/unit/workspace-state.js
 new file mode 100644
-index 0000000..94f0c24
+index 0000000..fdec1a2
 --- /dev/null
 +++ b/tests/unit/workspace-state.js
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,160 @@
 +#!/usr/bin/env gjs
 +/* Headless tests for js/ui/workspaceState.js. */
 +
@@ -309,6 +336,38 @@ index 0000000..94f0c24
 +eq("desklet serializes back", W.serializeDeskletEntry(dcanonical, false),
 +    "ws-second:clock@curbsoftware:4:-50:80");
 +
++suite("global applet visibility");
++eq("visible when no override exists",
++    W.isGlobalAppletHiddenIn([], "ws-a", "systray@cinnamon.org", "3"), false);
++eq("hide adds one entry",
++    W.setGlobalVisibility([], "ws-a", "systray@cinnamon.org", "3", false),
++    ["ws-a:systray@cinnamon.org:3:hidden"]);
++eq("hidden entry is detected",
++    W.isGlobalAppletHiddenIn(
++        ["ws-a:systray@cinnamon.org:3:hidden"],
++        "ws-a", "systray@cinnamon.org", "3"), true);
++eq("show removes the entry",
++    W.setGlobalVisibility(
++        ["ws-a:systray@cinnamon.org:3:hidden"],
++        "ws-a", "systray@cinnamon.org", "3", true), []);
++let overrides = [
++    "ws-a:systray@cinnamon.org:3:hidden",
++    "ws-b:systray@cinnamon.org:3:hidden",
++    "ws-a:calendar@cinnamon.org:3:hidden",
++    "ws-a:systray@cinnamon.org:30:hidden"
++];
++eq("other workspace and applet entries are preserved",
++    W.setGlobalVisibility(overrides, "ws-a", "systray@cinnamon.org", "3", true),
++    ["ws-b:systray@cinnamon.org:3:hidden",
++     "ws-a:calendar@cinnamon.org:3:hidden",
++     "ws-a:systray@cinnamon.org:30:hidden"]);
++eq("the prefix does not match a longer instance id",
++    W.isGlobalAppletHiddenIn(overrides, "ws-a", "systray@cinnamon.org", "300"),
++    false);
++eq("an override uuid keeps the same prefix",
++    W.setGlobalVisibility([], "ws-a", "!systray@cinnamon.org", "3", false),
++    ["ws-a:systray@cinnamon.org:3:hidden"]);
++
 +suite("workspace replacement");
 +let entries = [
 +    "ws-a:panel1:left:0:menu@cinnamon.org:1",
@@ -322,6 +381,24 @@ index 0000000..94f0c24
 +    "ws-b:panel1:left:0:menu@cinnamon.org:2",
 +    "ws-a:panel1:center:0:menu@cinnamon.org:4"
 +]);
++
++suite("workspace UI contract");
++function readSource(relative) {
++    let [ok, bytes] = GLib.file_get_contents(sourceRoot + "/" + relative);
++    return ok ? imports.byteArray.toString(bytes) : "";
++}
++const appletSource = readSource("js/ui/applet.js");
++const managerSource = readSource("js/ui/appletManager.js");
++check("global applets expose a workspace submenu",
++    appletSource.indexOf("Workspace visibility") !== -1);
++check("the visibility submenu is rebuilt on open",
++    appletSource.indexOf("_rebuildWorkspaceVisibilityMenu") !== -1);
++check("the manager applies global visibility changes",
++    managerSource.indexOf("function setGlobalVisibility") !== -1);
++check("the last visible global applet cannot be hidden",
++    managerSource.indexOf("visibleCount <= 1") !== -1);
++check("the manager reads the global visibility key",
++    managerSource.indexOf("WORKSPACE_GLOBAL_VISIBILITY_KEY") !== -1);
 +
 +print("\n" + "=".repeat(60));
 +if (failures.length === 0) {

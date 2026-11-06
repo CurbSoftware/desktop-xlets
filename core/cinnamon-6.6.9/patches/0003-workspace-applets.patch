@@ -1,5 +1,61 @@
+diff --git a/js/ui/applet.js b/js/ui/applet.js
+index b8be84d..eee9a22 100644
+--- a/js/ui/applet.js
++++ b/js/ui/applet.js
+@@ -579,6 +579,18 @@ var Applet = class Applet {
+         // Add default context menus if we're in panel edit mode, ensure their removal if we're not
+         let items = this._applet_context_menu._getMenuItems();
+ 
++        if (AppletManager.isGlobalApplet(this._uuid)) {
++            if (this.context_menu_item_workspace_visibility == null) {
++                this.context_menu_item_workspace_visibility =
++                    new PopupMenu.PopupSubMenuMenuItem(_("Workspace visibility"));
++                this._applet_context_menu.addMenuItem(
++                    this.context_menu_item_workspace_visibility);
++                this._applet_context_menu.connect('open-state-changed', () => {
++                    this._rebuildWorkspaceVisibilityMenu();
++                });
++            }
++        }
++
+         if (this.context_menu_item_remove == null) {
+             this.context_menu_item_remove = new PopupMenu.PopupIconMenuItem(_("Remove '%s'")
+                 .format(this._(this._meta.name)),
+@@ -620,6 +632,32 @@ var Applet = class Applet {
+         }
+     }
+ 
++    _rebuildWorkspaceVisibilityMenu() {
++        let submenu = this.context_menu_item_workspace_visibility;
++        if (!submenu)
++            return;
++        submenu.menu.removeAll();
++        let ids = Main.getWorkspaceIds ? Main.getWorkspaceIds() : [];
++        for (let i = 0; i < ids.length; i++) {
++            let workspaceId = ids[i];
++            let item = new PopupMenu.PopupSwitchMenuItem(
++                Main.getWorkspaceName(i),
++                AppletManager.isGlobalAppletVisible(
++                    workspaceId, this._uuid, this.instance_id));
++            item.connect('toggled', (actor, state) => {
++                if (!AppletManager.setGlobalVisibility(
++                        workspaceId, this._uuid, this.instance_id, state)) {
++                    actor.setToggleState(AppletManager.isGlobalAppletVisible(
++                        workspaceId, this._uuid, this.instance_id));
++                }
++            });
++            submenu.menu.addMenuItem(item);
++        }
++        if (ids.length === 0)
++            submenu.menu.addMenuItem(new PopupMenu.PopupMenuItem(
++                _("No workspaces available"), { reactive: false }));
++    }
++
+     // translation
+     _(str) {
+         // look into the text domain first
 diff --git a/js/ui/appletManager.js b/js/ui/appletManager.js
-index b8bfc67..394cd12 100644
+index b8bfc67..c171d29 100644
 --- a/js/ui/appletManager.js
 +++ b/js/ui/appletManager.js
 @@ -14,6 +14,7 @@ const {getModuleByIndex} = imports.misc.fileUtils;
@@ -277,26 +333,56 @@ index b8bfc67..394cd12 100644
  
          removeAppletFromInappropriatePanel (extension, appletDefinition);
  
-@@ -426,6 +520,46 @@ function addAppletToPanels(extension, appletDefinition, panel = null, user_actio
+@@ -426,6 +520,76 @@ function addAppletToPanels(extension, appletDefinition, panel = null, user_actio
      }
  }
  
++function isGlobalApplet(uuid) {
++    return GLOBAL_APPLET_UUIDS.indexOf(String(uuid).replace("!", "")) !== -1;
++}
++
 +function _isGlobalApplet(definition) {
-+    return GLOBAL_APPLET_UUIDS.indexOf(definition.real_uuid) !== -1;
++    return isGlobalApplet(definition.real_uuid);
 +}
 +
 +function _globalVisibilityEntries() {
-+    return global.settings.get_strv("workspace-global-visibility");
++    return global.settings.get_strv(WorkspaceState.WORKSPACE_GLOBAL_VISIBILITY_KEY);
 +}
 +
 +function _isGlobalAppletHidden(definition, workspaceId) {
-+    let entries = _globalVisibilityEntries();
-+    let prefix = workspaceId + ":" + definition.real_uuid + ":" + definition.applet_id + ":";
-+    for (let i = 0; i < entries.length; i++) {
-+        if (entries[i].indexOf(prefix) === 0 && entries[i].endsWith(":hidden"))
-+            return true;
++    return WorkspaceState.isGlobalAppletHiddenIn(
++        _globalVisibilityEntries(), workspaceId,
++        definition.real_uuid, definition.applet_id);
++}
++
++function isGlobalAppletVisible(workspaceId, uuid, appletId) {
++    return !WorkspaceState.isGlobalAppletHiddenIn(
++        _globalVisibilityEntries(), workspaceId, uuid, appletId);
++}
++
++function setGlobalVisibility(workspaceId, uuid, appletId, visible) {
++    try {
++        if (!visible) {
++            let ids = Main.getWorkspaceIds ? Main.getWorkspaceIds() : [];
++            let visibleCount = 0;
++            for (let i = 0; i < ids.length; i++) {
++                if (isGlobalAppletVisible(ids[i], uuid, appletId))
++                    visibleCount += 1;
++            }
++            if (visibleCount <= 1)
++                return false;
++        }
++        let entries = WorkspaceState.setGlobalVisibility(
++            _globalVisibilityEntries(), workspaceId, uuid, appletId, visible);
++        global.settings.set_strv(
++            WorkspaceState.WORKSPACE_GLOBAL_VISIBILITY_KEY, entries);
++        if (workspaceId === _activeWorkspaceId())
++            setActiveWorkspace(workspaceId);
++        return true;
++    } catch (e) {
++        global.logError("Failed to update global applet visibility: " + e);
++        return false;
 +    }
-+    return false;
 +}
 +
 +function setActiveWorkspace(workspaceId) {
@@ -324,7 +410,7 @@ index b8bfc67..394cd12 100644
  function removeAppletFromInappropriatePanel (extension, appletDefinition) {
      //  We want to ensure that applets placed in a panel can be shown correctly
      //  - particularly because wide applets will not fit in a vertical panel unless
-@@ -486,35 +620,25 @@ function removeAppletFromInappropriatePanel (extension, appletDefinition) {
+@@ -486,35 +650,25 @@ function removeAppletFromInappropriatePanel (extension, appletDefinition) {
  }
  
  function verticalPanelOverride(appletDefinition) {
@@ -375,7 +461,7 @@ index b8bfc67..394cd12 100644
  }
  
  function moveApplet(appletDefinition, allowedLayout) {
-@@ -525,7 +649,7 @@ function moveApplet(appletDefinition, allowedLayout) {
+@@ -525,7 +679,7 @@ function moveApplet(appletDefinition, allowedLayout) {
          global.logWarning(allowedLayout==Applet.AllowedLayout.HORIZONTAL);
          if ((allowedLayout == Applet.AllowedLayout.HORIZONTAL && ['top', 'bottom'].indexOf(panelInfo[2]) != -1) ||
              (allowedLayout == Applet.AllowedLayout.VERTICAL && ['left', 'right'].indexOf(panelInfo[2]) != -1)) {
@@ -384,7 +470,7 @@ index b8bfc67..394cd12 100644
              break;
          }
      }
-@@ -537,22 +661,19 @@ function moveApplet(appletDefinition, allowedLayout) {
+@@ -537,22 +691,19 @@ function moveApplet(appletDefinition, allowedLayout) {
          return;
      }
  
@@ -418,7 +504,7 @@ index b8bfc67..394cd12 100644
          if (instances.length > 0) {
              return instances[0];
          }
-@@ -560,8 +681,8 @@ function get_role_provider(role) {
+@@ -560,8 +711,8 @@ function get_role_provider(role) {
      return null;
  }
  
@@ -429,7 +515,7 @@ index b8bfc67..394cd12 100644
  }
  
  function createApplet(extension, appletDefinition, panel = null) {
-@@ -612,6 +733,7 @@ function createApplet(extension, appletDefinition, panel = null) {
+@@ -612,6 +763,7 @@ function createApplet(extension, appletDefinition, panel = null) {
      applet._meta = extension.meta;
      applet.instance_id = applet_id;
      applet.panel = panel;
@@ -437,7 +523,7 @@ index b8bfc67..394cd12 100644
      appletDefinition.applet = applet;
  
      Gettext.bindtextdomain(applet._uuid, GLib.get_home_dir() + "/.local/share/locale");
-@@ -649,35 +771,34 @@ function _removeAppletFromPanel(uuid, applet_id) {
+@@ -649,35 +801,34 @@ function _removeAppletFromPanel(uuid, applet_id) {
  }
  
  function saveAppletsPositions() {
@@ -497,7 +583,7 @@ index b8bfc67..394cd12 100644
  }
  
  // Deprecated, kept for compatibility reasons
-@@ -771,42 +892,60 @@ function unloadAppletsOnPanel (panelId) {
+@@ -771,42 +922,60 @@ function unloadAppletsOnPanel (panelId) {
  }
  
  function copyAppletConfiguration(panelId) {
@@ -573,7 +659,7 @@ index b8bfc67..394cd12 100644
  
      if (skipped) {
          let dialog = new ModalDialog.NotifyDialog(_("Certain applets do not allow multiple instances or were at their max number of instances so were not copied"));
-@@ -814,11 +953,12 @@ function pasteAppletConfiguration(panelId) {
+@@ -814,11 +983,12 @@ function pasteAppletConfiguration(panelId) {
      }
  }
  

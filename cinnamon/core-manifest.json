@@ -7,13 +7,13 @@
         {
           "file": "cinnamon-common_6.6.9+zena+curb1_all.deb",
           "name": "cinnamon-common",
-          "sha256": "e0ff7b8fb742536fe8adb00ec3375932e3da1978f2b1adb92f0865cefc62d0a7",
+          "sha256": "1a93fa4c881d14062e75592260ce2d0ae86c9fd525dac4193df4224dda93e68e",
           "url": "https://github.com/CurbSoftware/desktop-xlets/releases/download/v2.0.0/cinnamon-common_6.6.9+zena+curb1_all.deb"
         },
         {
           "file": "cinnamon_6.6.9+zena+curb1_amd64.deb",
           "name": "cinnamon",
-          "sha256": "f59b123576c737574905777d45e1e9ebc2d32f59672c545fa7057c3ca19531cf",
+          "sha256": "c81c924676bfb1f3a251d55033062019d213de60d848e3ddd66a71c03b0a975c",
           "url": "https://github.com/CurbSoftware/desktop-xlets/releases/download/v2.0.0/cinnamon_6.6.9+zena+curb1_amd64.deb"
         }
       ],

@@ -170,7 +170,7 @@ desktop.
 ```bash
 gjs cinnamon/dev-tools/test-workspace-actions.js        # 166 assertions
 gjs cinnamon/dev-tools/test-pp-workspace-profiles.js    # 179 assertions
-gjs tests/unit/workspace-state.js                        # 27 assertions, patched tree
+gjs tests/unit/workspace-state.js                        # 39 assertions, patched tree
 python3 cinnamon/dev-tools/test-curbxlets.py             # 120 tests
 python3 cinnamon/dev-tools/test-bundle-installer.py      # 28 tests
 ```

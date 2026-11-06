@@ -66,7 +66,9 @@ workspace.
 | Per-workspace desklet | AppImage or Settings > Desklets, choose workspace 2, add Workspace Grid | Desklet appears on workspace 2 only; workspace 1 keeps its own set |
 | Panel geometry stays global | Change panel height, autohide, and zone size | Every workspace uses the same geometry; only contents differ |
 | Global tray | Switch workspaces | `systray@cinnamon.org` stays visible |
-| Global tray hide override | Add `<workspaceId>:systray@cinnamon.org:<instanceId>:hidden` to `org.cinnamon workspace-global-visibility`, switch away and back | Tray hides only on that workspace; restore the key afterwards |
+| Global tray hide override | Right-click the tray, open "Workspace visibility", switch off one workspace, switch away and back | Tray hides only on that workspace; the same submenu restores it |
+| Global tray override key | Add `<workspaceId>:systray@cinnamon.org:<instanceId>:hidden` to `org.cinnamon workspace-global-visibility` | Equivalent to the menu switch; useful for scripted checks |
+| Last visible tray is protected | Try to hide the tray on every workspace | The last visible workspace refuses to hide, so the tray stays reachable |
 | Workspace reorder | Workspace Grid context menu > Move left/right, or long-press drag | Names and stable IDs move with the workspace; applet and desklet sets follow |
 | Workspace removal | Remove an empty test workspace | Remaining workspace IDs stay unchanged |
 | Restart persistence | `cinnamon --replace`, wait, inspect | Workspace IDs, applet sets, and desklet sets survive |
