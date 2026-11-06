@@ -58,6 +58,17 @@ cd apps/desktop-xlets/cinnamon
 python3 dev-tools/live-test-workspace-panels.py
 ```
 
+The VM helper installs the core, caches the stock packages, restarts
+Cinnamon, and runs the same test. Pass `--restore` to reinstall the cached
+stock packages when it finishes:
+
+```bash
+./dev-tools/vm-workspace-acceptance.sh /path/to/release --yes --restore
+```
+
+It refuses to run unless it detects a VM. Use `--allow-bare` only on a
+throwaway machine.
+
 Expected: `All 26 assertions passed (0 blocked)`.
 
 The script appends and removes its own workspaces by stable ID, restores

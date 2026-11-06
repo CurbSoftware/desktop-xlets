@@ -38,6 +38,24 @@ profile, a Presentation profile, and flip between them.
 - Modified detection: the menu tells you when the live layout no longer
   matches the active profile, with an Update action.
 - Rename, duplicate and delete profiles in the applet's settings window.
+- Workspace profiles on the patched Cinnamon core: capture, apply, and clear
+  applet or desklet sets per workspace.
+
+## Workspace profiles
+
+The CurbSoftware Cinnamon core gives each workspace its own applet and
+desklet set while panel geometry stays global. Panel Profiles owns the
+workspace profile editor: open Configure and use the Workspace profiles
+section.
+
+Each workspace row shows its name, applet count, desklet count, and the
+profiles assigned to it. Capture applets or desklets from one workspace,
+apply them to another, or clear a workspace. Other workspaces are preserved.
+Profile files live in
+`~/.config/cinnamon-panel-profiles/workspace-profiles/`.
+
+Without the patched core the section says that workspace profile support is
+not installed instead of guessing at an unpatched Cinnamon.
 - Every load is transactional: a rollback snapshot is taken first and a
   failed restore is undone automatically.
 - Restart Cinnamon and Configure entries right in the menu.
