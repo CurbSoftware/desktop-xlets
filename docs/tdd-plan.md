@@ -60,7 +60,7 @@ Cinnamon files go to `~/.local/share/cinnamon/desklets/<uuid>/` or `applets/<uui
 | Test | What it locks |
 | --- | --- |
 | `test_cinnamon_install_copies_a_desklet_and_enables_it` | first instance is `uuid:1:100:100` |
-| `test_cinnamon_applet_lands_in_applets_and_on_the_panel_key` | applet path and `uuid:1:1` |
+| `test_cinnamon_applet_lands_in_applets_and_on_the_panel_key` | applet path and `panel1:right:0:uuid:0` |
 | `test_cinnamon_reinstall_replaces_the_tree` | second install replaces files and does not add another enabled entry |
 | `test_cinnamon_enable_is_idempotent_and_add_places_another_instance` | enable once, add-instance offsets |
 | `test_cinnamon_panel_request_for_a_desklet_warns_and_still_places` | wrong surface warns, placement still happens |
@@ -111,7 +111,7 @@ GNOME uuids are `gnome-<alias>@curbsoftware`. Names match the table above except
 
 Panel aliases are `workspace-names`, `command-launcher`, and `panel-profiles`. Everything else is a desktop surface. `surface_for_alias` in the installer and `widget_surface` in the builder have to agree. A manifest `surface` field wins over the alias. A `kind` of `applet` or `desklet` wins when `surface` is absent.
 
-Versions on the rows come from each widget's `metadata.json` (KDE: `KPlugin.Version`). The suite checks that the string is non-empty and matches the file. It does not freeze those widget versions. The bundle version is a separate lock: `1.1.0`.
+Versions on the rows come from each widget's `metadata.json` (KDE: `KPlugin.Version`). The suite checks that the string is non-empty and matches the file. It does not freeze those widget versions. The bundle version is a separate lock: `2.0.0`.
 
 Frontend file checks, still in unittest:
 
@@ -124,25 +124,25 @@ Command Launcher is blocked from a new Spices submission. `test_command_launcher
 
 ## The AppImage name
 
-The shipped filename is `CurbXlets-1.1.0-x86_64.AppImage`.
+The shipped filename is `CurbXlets-2.0.0-x86_64.AppImage`.
 
 Three producers have to print that same string:
 
-- `dev-tools/appimage/VERSION` is `1.1.0`. `_shipped_asset_name()` reads it when the file sits next to the script (`dev-tools/appimage/VERSION`). That becomes `ASSET_NAME`.
+- `dev-tools/appimage/VERSION` is `2.0.0`. `_shipped_asset_name()` reads it when the file sits next to the script (`dev-tools/appimage/VERSION`). That becomes `ASSET_NAME`.
 - `ports-release.bundle_filename("x86_64")` is what `build_bundle` writes. The call site is `output_dir / bundle_filename(arch)`.
 - `sync-port-project.APPIMAGE_NAME` is the name the port publish step expects.
 
 `test_installer_builder_and_sync_share_the_asset_name` fails if any of the three drift. `test_builder_calls_bundle_filename` also rejects the old `curb-desktop-widgets-x86_64.AppImage` string in `ports-release.py`.
 
-Inside a packed image the script is `usr/bin/bundle-installer.py`. There is no `appimage/VERSION` beside `usr/bin`. Looking there used to crash startup. The lookup walks parents for `payload/manifest.json` and reads `bundle.version`. `test_packed_manifest_names_the_image_without_a_version_file` builds that layout in a temp directory and expects `CurbXlets-1.1.0-x86_64.AppImage`. Pass `origin` into `_shipped_asset_name` so the test can do this without packing an image.
+Inside a packed image the script is `usr/bin/bundle-installer.py`. There is no `appimage/VERSION` beside `usr/bin`. Looking there used to crash startup. The lookup walks parents for `payload/manifest.json` and reads `bundle.version`. `test_packed_manifest_names_the_image_without_a_version_file` builds that layout in a temp directory and expects `CurbXlets-2.0.0-x86_64.AppImage`. Pass `origin` into `_shipped_asset_name` so the test can do this without packing an image.
 
 Other name cases:
 
 - A VERSION file of `9.9.9` wins even if a manifest nearby says `1.0.0`.
 - A manifest version of `4.5.6` is used when no VERSION file exists.
-- A manifest with no bundle version, a broken JSON manifest, or no files at all still returns `CurbXlets-1.1.0-x86_64.AppImage` and does not raise.
-- `latest_release_from_json` selects the asset named `CurbXlets-1.1.0-x86_64.AppImage`. An asset still named `curb-desktop-widgets-x86_64.AppImage` is ignored.
-- When `/home/user/projects/published/curbxlets/` exists, `test_published_image_uses_the_versioned_name` checks that `CurbXlets-1.1.0-x86_64.AppImage` is a file there. The test skips when that directory is absent. It does not open the image. The image is not committed.
+- A manifest with no bundle version, a broken JSON manifest, or no files at all still returns `CurbXlets-2.0.0-x86_64.AppImage` and does not raise.
+- `latest_release_from_json` selects the asset named `CurbXlets-2.0.0-x86_64.AppImage`. An asset still named `curb-desktop-widgets-x86_64.AppImage` is ignored.
+- When `/home/user/projects/published/curbxlets/` exists, `test_published_image_uses_the_versioned_name` checks that `CurbXlets-2.0.0-x86_64.AppImage` is a file there. The test skips when that directory is absent. It does not open the image. The image is not committed.
 
 Update download is only tested on the paths that return before `urlopen`. Outside an AppImage, `apply_appimage_update` returns false and does not download. With `APPIMAGE` set and `dry=True`, it returns true and does not download. The branch that replaces the running image calls `os.execv`. Leave that for a manual run.
 
@@ -160,3 +160,43 @@ A new GTK handler on `Manager` must not use a `do_*` name. Add the name to `test
 Bumping the bundle version means editing `cinnamon/dev-tools/appimage/VERSION` and the expected filename `CurbXlets-<version>-x86_64.AppImage` in this plan and in the test constant `ASSET`. Widget `metadata.json` versions can move without that edit.
 
 Do not commit an AppImage, a zip of a spice, or anything under `/home/user/projects/published`. Do not point a test at the real `~/.local/share/cinnamon` tree. The home patch in `Backend.setUp` raises if a target path escapes the temp home.
+
+## Workspace core and CurbXlets 2.0.0
+
+The workspace panel work adds three headless suites and one VM-only live
+suite. Run these on the host; never install the core on a development
+desktop.
+
+```bash
+gjs cinnamon/dev-tools/test-workspace-actions.js        # 166 assertions
+gjs cinnamon/dev-tools/test-pp-workspace-profiles.js    # 179 assertions
+gjs tests/unit/workspace-state.js                        # 27 assertions, patched tree
+python3 cinnamon/dev-tools/test-curbxlets.py             # 120 tests
+python3 cinnamon/dev-tools/test-bundle-installer.py      # 28 tests
+```
+
+`test-workspace-actions.js` locks the long-press drag handle, the ghost,
+the drop marker, name and ID movement, and the immediate-drag path.
+`test-pp-workspace-profiles.js` locks workspace profile parsing, capture,
+apply, modified detection, and file operations. `tests/unit/workspace-state.js`
+locks stable ID generation, legacy entry migration, and entry serialization.
+
+`test-curbxlets.py` covers the core manifest schema, version detection,
+core status, dry-run commands, extension enable and disable, workspace
+applet and desklet placement, the Cinnamon Core tab, and the Panel Profiles
+button. Core actions are dry-run only in tests; they never call pkexec.
+
+Live acceptance is `cinnamon/dev-tools/live-test-workspace-panels.py`. It
+needs a Linux Mint 22.3 VM with the patched packages installed. The full
+matrix and rollback steps are in `core/cinnamon-6.6.9/ACCEPTANCE.md`.
+
+Release assets are verified without opening the AppImage:
+
+```bash
+cd published/curbxlets-release/v2.0.0
+sha256sum -c SHA256SUMS
+```
+
+`release-manifest.json` lists every artifact, its size, and its hash.
+`core-manifest.json` hashes are checked against the staged DEBs by the same
+`sha256sum` run.

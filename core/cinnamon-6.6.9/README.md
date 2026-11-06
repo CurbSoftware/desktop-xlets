@@ -65,12 +65,14 @@ gjs tests/unit/workspace-state.js
 The test file is in the patched source tree after the series is applied.
 
 Live acceptance needs the patched packages installed and a running
-Cinnamon session:
+Cinnamon session. Run it only in a Linux Mint 22.3 VM:
 
 ```bash
 python3 cinnamon/dev-tools/live-test-workspace-panels.py
 ```
 
-The live test appends its own workspaces and restores the settings it
-touches. It checks stable IDs, applet and desklet isolation, the global
-tray override, workspace reorder, and persistence across a restart.
+Do not install the core on the development desktop. The full VM matrix is
+in `ACCEPTANCE.md`. The live test appends its own workspaces and restores
+the settings it touches. It checks stable IDs, applet and desklet
+isolation, the global tray override, workspace reorder, and persistence
+across a restart.

@@ -39,6 +39,11 @@ The release directory defaults to `published/curbxlets-release/v<version>`.
 Cinnamon xlet ZIPs include every shipped xlet, including ones deliberately
 not submitted to Spices.
 
+Do not install, run, or test the patched core on the development desktop.
+Use a Linux Mint 22.3 VM and follow `core/cinnamon-6.6.9/ACCEPTANCE.md`.
+Headless checks still run on the host. `core/README.md` lists the supported
+versions and independent install paths.
+
 Work on this feature on the `feat/cinnamon-workspace-panels` branch. Do not
 start GNOME or KDE parity work until the Cinnamon acceptance matrix passes.
 
