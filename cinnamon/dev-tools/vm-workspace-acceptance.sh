@@ -76,7 +76,7 @@ say "Core packages:"
 say "  $(basename "$COMMON_DEB")"
 say "  $(basename "$CINNAMON_DEB")"
 
-STOCK_DIR="${STOCK_DIR:-/var/tmp/curb-core-stock}"
+STOCK_DIR="${STOCK_DIR:-$HOME/.cache/curbxlets/core/stock}"
 mkdir -p "$STOCK_DIR"
 
 install_core() {

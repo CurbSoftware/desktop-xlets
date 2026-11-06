@@ -34,6 +34,7 @@ Command line use:
 ./CurbXlets-2.0.0-x86_64.AppImage core-status
 ./CurbXlets-2.0.0-x86_64.AppImage core-install --dry-run
 ./CurbXlets-2.0.0-x86_64.AppImage core-install
+./CurbXlets-2.0.0-x86_64.AppImage core-install --core-dir /path/to/core/debs
 ./CurbXlets-2.0.0-x86_64.AppImage core-rollback --dry-run
 ./CurbXlets-2.0.0-x86_64.AppImage core-hold
 ./CurbXlets-2.0.0-x86_64.AppImage core-unhold
@@ -41,7 +42,9 @@ Command line use:
 
 Every core action accepts `--dry-run` and prints the exact commands it
 would run. The test suite never downloads packages and never asks for
-root.
+root. `--core-dir` installs from local DEBs and verifies each hash
+against the core manifest, which is useful in an offline VM before the
+GitHub release is published.
 
 The core packages install standard Debian packages and are also
 published beside the AppImage. Install them directly when you do not

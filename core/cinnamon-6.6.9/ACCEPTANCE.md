@@ -40,8 +40,16 @@ The AppImage path is the same packages through the manager:
 ./CurbXlets-2.0.0-x86_64.AppImage core-install
 ```
 
-`core-install` needs the GitHub release assets to be published. For an
-offline VM, use the `apt-get install` form above.
+`core-install` uses the GitHub release assets by default. In an offline VM,
+point it at the release directory instead. The manager verifies each hash
+against `core-manifest.json`:
+
+```bash
+./CurbXlets-2.0.0-x86_64.AppImage core-install --core-dir .
+```
+
+The `apt-get install` form above remains the simplest path when you only
+need the core.
 
 ## Automated live test
 

@@ -889,6 +889,53 @@ class CoreDryRun(unittest.TestCase):
                 self.assertTrue(BI.core_install(core_manifest(), "6.6.9", True))
         self.assertTrue(commands)
 
+    def local_core_manifest(self, directory: Path) -> dict:
+        manifest = core_manifest()
+        for index, package in enumerate(
+                manifest["cinnamon"]["6.6.9"]["packages"]):
+            data = ("local package %d" % index).encode("utf-8")
+            path = directory / package["file"]
+            path.write_bytes(data)
+            package["sha256"] = hashlib.sha256(data).hexdigest()
+        return manifest
+
+    def test_install_from_local_core_dir_skips_downloads(self):
+        def refuse(*_args, **_kwargs):
+            raise AssertionError("local install opened the network")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            local = Path(temporary) / "core"
+            local.mkdir()
+            manifest = self.local_core_manifest(local)
+            commands, lines, patch = self.capture(temporary)
+            with patch, overrides(BI.urllib.request, urlopen=refuse):
+                passed = BI.core_install(
+                    manifest, "6.6.9", True, package_dir=local)
+        self.assertTrue(passed)
+        text = "\n".join(lines)
+        self.assertIn("would use local package", text)
+        self.assertNotIn("would download:", text)
+        commands = [command for command, _cwd in commands]
+        install = [item for item in commands
+                   if item[:4] == ["pkexec", "apt", "install", "-y"]]
+        self.assertEqual(len(install), 1)
+        self.assertIn(str(local / "cinnamon_6.6.9-curb1_amd64.deb"), install[0])
+        self.assertIn(str(local / "cinnamon-common_6.6.9-curb1_all.deb"), install[0])
+
+    def test_local_core_dir_rejects_a_bad_hash(self):
+        errors = []
+        with tempfile.TemporaryDirectory() as temporary:
+            local = Path(temporary) / "core"
+            local.mkdir()
+            manifest = self.local_core_manifest(local)
+            manifest["cinnamon"]["6.6.9"]["packages"][0]["sha256"] = "0" * 64
+            _commands, _lines, patch = self.capture(temporary)
+            with patch, overrides(BI, err=lambda message: errors.append(message)):
+                passed = BI.core_install(
+                    manifest, "6.6.9", False, package_dir=local)
+        self.assertFalse(passed)
+        self.assertTrue(any("checksum mismatch" in message for message in errors))
+
     def test_rollback_uses_cached_stock_packages(self):
         with tempfile.TemporaryDirectory() as temporary:
             stock = Path(temporary) / "stock"

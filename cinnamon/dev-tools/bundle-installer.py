@@ -1092,7 +1092,28 @@ def pkexec_core(arguments: list[str], dry: bool = False, cwd: Path | None = None
     return success
 
 
-def core_install(manifest: dict | None, version: str | None = None, dry: bool = False) -> bool:
+def verify_local_core_package(path: Path, expected_sha256: str, dry: bool) -> bool:
+    if not path.is_file():
+        err("missing local core package: " + str(path))
+        return False
+    if dry:
+        log("  would use local package: " + str(path))
+        log("  would verify sha256: " + expected_sha256)
+        return True
+    actual = sha256_file(path)
+    if actual.lower() != expected_sha256.strip().lower():
+        err("checksum mismatch for %s: expected %s, got %s"
+            % (path.name, expected_sha256, actual))
+        return False
+    return True
+
+
+def core_install(
+    manifest: dict | None,
+    version: str | None = None,
+    dry: bool = False,
+    package_dir: Path | None = None,
+) -> bool:
     release = core_release(manifest, version or detect_cinnamon_version())
     if release is None:
         err("this Cinnamon version is not supported by the bundle")
@@ -1103,6 +1124,7 @@ def core_install(manifest: dict | None, version: str | None = None, dry: bool = 
         return False
     target_version = str(release.get("version") or version or "core")
     destination = core_download_dir(target_version)
+    local_dir = Path(package_dir).resolve() if package_dir is not None else None
     staged: list[Path] = []
     for package in packages:
         if not isinstance(package, dict):
@@ -1114,6 +1136,12 @@ def core_install(manifest: dict | None, version: str | None = None, dry: bool = 
         if not name or not filename or not digest:
             err("the core manifest package is missing name, file, or sha256")
             return False
+        if local_dir is not None:
+            target = local_dir / Path(filename).name
+            if not verify_local_core_package(target, digest, dry):
+                return False
+            staged.append(target)
+            continue
         url = core_package_url(release, package)
         if not url:
             err("no download URL for core package " + name)
@@ -1124,8 +1152,15 @@ def core_install(manifest: dict | None, version: str | None = None, dry: bool = 
         staged.append(target)
     if not cache_stock_packages(dry):
         return False
-    install = ["apt", "install", "-y", "--allow-downgrades"] + ["./" + path.name for path in staged]
-    if not pkexec_core(install, dry, cwd=destination):
+    if local_dir is not None:
+        install = ["apt", "install", "-y", "--allow-downgrades"] + [
+            str(path) for path in staged]
+        install_cwd = local_dir
+    else:
+        install = ["apt", "install", "-y", "--allow-downgrades"] + [
+            "./" + path.name for path in staged]
+        install_cwd = destination
+    if not pkexec_core(install, dry, cwd=install_cwd):
         return False
     return core_hold(dry)
 
@@ -1945,6 +1980,11 @@ def parser() -> argparse.ArgumentParser:
         "--workspace",
         help="workspace id or 1-based index for add-instance on patched Cinnamon",
     )
+    result.add_argument(
+        "--core-dir",
+        type=Path,
+        help="install core packages from a local directory instead of GitHub",
+    )
     result.add_argument("widget", nargs="?", help="alias for add-instance or remove-instance")
     return result
 
@@ -2038,7 +2078,7 @@ def main() -> int:
             return EXIT_OK
         log("")
         if args.action in ("core-install", "core-update", "core-repair"):
-            passed = core_install(core, None, args.dry_run)
+            passed = core_install(core, None, args.dry_run, package_dir=args.core_dir)
         elif args.action == "core-rollback":
             passed = core_rollback(args.dry_run)
         elif args.action == "core-hold":
