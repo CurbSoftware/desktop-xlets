@@ -702,9 +702,11 @@ suite("apply");
         ["enabled-applets", "workspace-applets"]);
 
     const rows = readRows(provider, "workspace-applets");
-    eq("only the two workspaces remain", rows.length, 3);
+    eq("first workspace rows leave the workspace key", rows.length, 1);
     check("the other workspace is preserved",
         rows.indexOf("ws2:panel2:right:0:clock@cinnamon.org:3") !== -1);
+    check("first workspace entries are not duplicated in the workspace key",
+        rows.every(row => !row.startsWith("ws1:")), rows);
 
     eq("the first workspace mirror is rewritten",
         readRows(provider, "enabled-applets"),
@@ -806,6 +808,9 @@ suite("apply");
         explicitIndex.error);
     eq("explicit index updates the mirror",
         readRows(noIdsProvider, "enabled-applets").length, 2);
+    eq("explicit index removes first workspace rows from the workspace key",
+        readRows(noIdsProvider, "workspace-applets"),
+        ["ws2:panel2:right:0:clock@cinnamon.org:3"]);
 
     const missingEntries = W.applyWorkspaceEntries("applet", "ws1",
         undefined, { settingsProvider: baseProvider() });

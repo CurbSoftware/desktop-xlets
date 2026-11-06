@@ -1465,15 +1465,22 @@ function _applyEntries(type, workspaceId, entries, options) {
                 kept.push(raw);
         });
 
+        /* The first workspace lives only in the enabled mirror. Writing its
+         * rows into the workspace key as well would duplicate every entry
+         * for the core and for the AppImage manager. */
+        const workspaceIndex = _workspaceIndex(workspace.id, options, provider);
+        const firstUsesMirror = workspaceIndex === 0 && options.mirror !== false;
         const next = kept.slice();
-        for (let i = 0; i < normalizedEntries.entries.length; i++) {
-            const row = _serializeEntry(normalizedType,
-                normalizedEntries.entries[i]);
-            if (row === null) {
-                result.error = "could not serialize an entry";
-                return result;
+        if (!firstUsesMirror) {
+            for (let i = 0; i < normalizedEntries.entries.length; i++) {
+                const row = _serializeEntry(normalizedType,
+                    normalizedEntries.entries[i]);
+                if (row === null) {
+                    result.error = "could not serialize an entry";
+                    return result;
+                }
+                next.push(row);
             }
-            next.push(row);
         }
 
         try {
@@ -1487,10 +1494,9 @@ function _applyEntries(type, workspaceId, entries, options) {
         /* The first workspace is mirrored in the enabled lists. Explicit
          * options win; otherwise the mirror is only updated when the live
          * workspace-ids key confirms the index. */
-        const workspaceIndex = _workspaceIndex(workspace.id, options, provider);
         const knownNotFirst = (typeof options.firstWorkspaceId === "string" &&
             options.firstWorkspaceId !== workspace.id) || workspaceIndex > 0;
-        if (workspaceIndex === 0 && options.mirror !== false) {
+        if (firstUsesMirror) {
             const mirrorKey = normalizedType === TYPE_APPLET
                 ? ENABLED_APPLETS_KEY : ENABLED_DESKLETS_KEY;
             const mirror = _mirrorRows(normalizedType, normalizedEntries.entries);
