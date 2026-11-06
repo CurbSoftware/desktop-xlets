@@ -82,10 +82,13 @@ function makeStubs(opts) {
         activeIndex: opts.activeIndex || 0,
         /* index -> user-assigned name; absent means the default name */
         names: opts.names || {},
+        rawNames: opts.rawNames ? opts.rawNames.slice() : [],
+        nameWrites: [],
         added: 0,
         removed: [],
         renamed: [],
         activated: [],
+        reordered: [],
         dialogs: [],
         throwOn: opts.throwOn || null
     };
@@ -122,6 +125,13 @@ function makeStubs(opts) {
             state.count--;
         }
     };
+    if (opts.coreReorder) {
+        Main.reorderWorkspace = function (from, to) {
+            maybeThrow("reorderWorkspace");
+            state.reordered.push([from, to]);
+            return true;
+        };
+    }
 
     const ModalDialog = {
         ConfirmDialog: function (prompt, callback) {
@@ -140,6 +150,18 @@ function makeStubs(opts) {
                 index: i,
                 activate: function () { state.activated.push(i); }
             };
+        },
+        reorder_workspace: function (workspace, newIndex) {
+            maybeThrow("reorder_workspace");
+            state.reordered.push([workspace.index, newIndex]);
+        }
+    };
+
+    const settingsProvider = {
+        get_strv: function () { return state.rawNames.slice(); },
+        set_strv: function (key, values) {
+            state.rawNames = values.slice();
+            state.nameWrites.push(values.slice());
         }
     };
 
@@ -147,7 +169,8 @@ function makeStubs(opts) {
         Main: Main,
         ModalDialog: ModalDialog,
         getWorkspaceManager: function () { return wm; },
-        getCurrentTime: function () { return 0; }
+        getCurrentTime: function () { return 0; },
+        settingsProvider: settingsProvider
     });
 
     return state;
@@ -553,6 +576,44 @@ check("rejects out-of-range", WA.activateWorkspaceByIndex(4) === false);
 eq("still only one activation", s.activated, [3]);
 
 /* ------------------------------------------------------------------ *
+ * reorderNames / moveWorkspace
+ * ------------------------------------------------------------------ */
+
+suite("reorderNames");
+eq("moves a name forward", WA.reorderNames(["A", "B", "C"], 0, 2, 3),
+    ["B", "C", "A"]);
+eq("moves a name backward", WA.reorderNames(["A", "B", "C"], 2, 0, 3),
+    ["C", "A", "B"]);
+eq("pads missing names with defaults",
+    WA.reorderNames(["A"], 1, 0, 3), ["", "A"]);
+eq("keeps trailing defaults implicit",
+    WA.reorderNames(["A", "", "C"], 2, 0, 3), ["C", "A"]);
+eq("all-default names stay implicit", WA.reorderNames([], 1, 0, 3), []);
+eq("same index leaves names unchanged",
+    WA.reorderNames(["A", "B"], 1, 1, 2), ["A", "B"]);
+eq("out-of-range returns a safe copy",
+    WA.reorderNames(["A", "B"], 9, 0, 2), ["A", "B"]);
+
+suite("moveWorkspace");
+s = makeStubs({ count: 4, rawNames: ["A", "B", "C", "D"] });
+check("reorders through the stock API", WA.moveWorkspace(1, 3) === true);
+eq("workspace manager saw the move", s.reordered, [[1, 3]]);
+eq("names followed the workspace", s.rawNames, ["A", "C", "D", "B"]);
+check("same index is a no-op", WA.moveWorkspace(2, 2) === false);
+check("out-of-range source is rejected", WA.moveWorkspace(4, 0) === false);
+check("out-of-range target is rejected", WA.moveWorkspace(0, 4) === false);
+eq("no extra moves happened", s.reordered, [[1, 3]]);
+
+s = makeStubs({ count: 3, rawNames: ["A", "B", "C"], coreReorder: true });
+check("uses the core reorder helper when present", WA.moveWorkspace(0, 2) === true);
+eq("core helper saw the move", s.reordered, [[0, 2]]);
+eq("core owns names and IDs, no direct name write", s.nameWrites, []);
+
+s = makeStubs({ count: 3, rawNames: ["A", "B", "C"], throwOn: "reorder_workspace" });
+check("reorder failure is swallowed", WA.moveWorkspace(1, 2) === false);
+eq("no names written after a failed reorder", s.nameWrites, []);
+
+/* ------------------------------------------------------------------ *
  * Failure isolation - nothing may escape into a signal handler
  * ------------------------------------------------------------------ */
 
@@ -571,6 +632,7 @@ check("addWorkspace survives", WA.addWorkspace() === false);
 check("renameWorkspace survives", WA.renameWorkspace(0, "X") === false);
 check("removeWorkspaceByIndex survives", WA.removeWorkspaceByIndex(0, {}) === false);
 check("activateWorkspaceByIndex survives", WA.activateWorkspaceByIndex(0) === false);
+check("moveWorkspace survives", WA.moveWorkspace(0, 1) === false);
 check("getWorkspaceName survives", WA.getWorkspaceName(0) === "");
 
 WA.resetDependencies();
@@ -595,16 +657,20 @@ function readFile(path) {
 
 suite("desklet drag ownership contract");
 const deskletSource = readFile(DESKLET_DIR + "/desklet.js");
-check("desklet never changes private draggable inhibit",
-    deskletSource.indexOf("_draggable.inhibit") === -1);
-check("desklet never synthesizes a DND release",
-    deskletSource.indexOf("fakeRelease") === -1);
+check("desklet uses the public inhibit field for tile drag",
+    deskletSource.indexOf("_draggable.inhibit") !== -1);
+check("desklet restores the previous inhibit value",
+    deskletSource.indexOf("previousInhibit") !== -1);
+check("desklet uses the public fakeRelease API",
+    deskletSource.indexOf("fakeRelease") !== -1);
 check("workspace tiles are not St.Button grabs",
     deskletSource.indexOf("new St.Button({") === -1);
-check("grid table is not a reactive event sink",
-    deskletSource.indexOf("reactive: true") === -1);
-check("Cinnamon owns desklet DND",
-    deskletSource.indexOf("Cinnamon owns desklet DND") !== -1);
+check("grid table remains a non-reactive event sink",
+    deskletSource.indexOf("reactive: false") !== -1);
+check("drag overlay is created only for a held drag",
+    deskletSource.indexOf("curb-workspace-grid-drag-overlay") !== -1);
+check("long-press delay is configurable",
+    deskletSource.indexOf("dragHoldDelay") !== -1);
 
 /* ------------------------------------------------------------------ *
  * Summary

@@ -1,0 +1,689 @@
+diff --git a/js/ui/appletManager.js b/js/ui/appletManager.js
+index b8bfc67..394cd12 100644
+--- a/js/ui/appletManager.js
++++ b/js/ui/appletManager.js
+@@ -14,6 +14,7 @@ const {getModuleByIndex} = imports.misc.fileUtils;
+ const {queryCollection} = imports.misc.util;
+ const Gettext = imports.gettext;
+ const Panel = imports.ui.panel;
++const WorkspaceState = imports.ui.workspaceState;
+ 
+ // Maps uuid -> importer object (applet directory tree)
+ var applets;
+@@ -36,6 +37,90 @@ var definitions = [];
+ var clipboard = [];
+ var promises = [];
+ 
++const GLOBAL_ROLES = ["tray"];
++const GLOBAL_APPLET_UUIDS = ["systray@cinnamon.org"];
++
++function _firstWorkspaceId() {
++    return Main.getWorkspaceId ? Main.getWorkspaceId(0) : "";
++}
++
++function _activeWorkspaceId() {
++    return Main.getActiveWorkspaceId ? Main.getActiveWorkspaceId() : _firstWorkspaceId();
++}
++
++function _roleScope(role, workspaceId) {
++    if (GLOBAL_ROLES.indexOf(role) !== -1)
++        return "global";
++    return workspaceId || _activeWorkspaceId() || "global";
++}
++
++function _readWorkspaceAppletEntries() {
++    let first = _firstWorkspaceId();
++    let legacy = checkForUpgrade(global.settings.get_strv("enabled-applets"))
++        .map(entry => first + ":" + entry);
++    let canonical = global.settings.get_strv(WorkspaceState.WORKSPACE_APPLETS_KEY);
++    let other = [];
++    for (let i = 0; i < canonical.length; i++) {
++        let parsed = WorkspaceState.parseAppletEntry(canonical[i], first);
++        if (parsed && parsed.workspaceId !== first)
++            other.push(canonical[i]);
++    }
++    if (legacy.length === 0) {
++        for (let i = 0; i < canonical.length; i++) {
++            let parsed = WorkspaceState.parseAppletEntry(canonical[i], first);
++            if (parsed && parsed.workspaceId === first)
++                legacy.push(WorkspaceState.serializeAppletEntry(parsed, false));
++        }
++    }
++    return legacy.concat(other);
++}
++
++function _writeWorkspaceAppletEntries(entries) {
++    let first = _firstWorkspaceId();
++    let legacy = [];
++    let other = [];
++    for (let i = 0; i < entries.length; i++) {
++        let parsed = WorkspaceState.parseAppletEntry(entries[i], first);
++        if (!parsed)
++            continue;
++        if (parsed.workspaceId === first)
++            legacy.push(WorkspaceState.serializeAppletEntry(parsed, true));
++        else
++            other.push(WorkspaceState.serializeAppletEntry(parsed, false));
++    }
++    global.settings.set_strv("enabled-applets", legacy);
++    global.settings.set_strv(WorkspaceState.WORKSPACE_APPLETS_KEY, other);
++}
++
++function _appletDefinitionByIdentity(workspaceId, uuid, appletId) {
++    return definitions.find(definition =>
++        definition.workspaceId === workspaceId &&
++        definition.real_uuid === uuid.replace("!", "") &&
++        String(definition.applet_id) === String(appletId));
++}
++
++function _rewriteAppletEntry(definition, mutator) {
++    let first = _firstWorkspaceId();
++    let entries = _readWorkspaceAppletEntries();
++    let changed = false;
++    for (let i = 0; i < entries.length; i++) {
++        let parsed = WorkspaceState.parseAppletEntry(entries[i], first);
++        if (!parsed || parsed.workspaceId !== definition.workspaceId ||
++            parsed.uuid.replace("!", "") !== definition.real_uuid ||
++            String(parsed.appletId) !== String(definition.applet_id))
++            continue;
++        let updated = mutator(Object.assign({}, parsed));
++        if (!updated)
++            continue;
++        entries[i] = WorkspaceState.serializeAppletEntry(updated, false);
++        changed = true;
++        break;
++    }
++    if (changed)
++        _writeWorkspaceAppletEntries(entries);
++    return changed;
++}
++
+ function initEnabledApplets() {
+    // Load each unique Applet UUID, ignoring duplicates due to multiple instances
+     for (let i = 0; i < definitions.length; i++) {
+@@ -72,6 +157,8 @@ function init() {
+     return initEnabledApplets().then(function() {
+         appletsLoaded = true;
+         global.settings.connect('changed::enabled-applets', onEnabledAppletsChanged);
++        global.settings.connect('changed::' + WorkspaceState.WORKSPACE_APPLETS_KEY,
++            onEnabledAppletsChanged);
+         global.log(`AppletManager started in ${new Date().getTime() - startTime} ms`);
+     });
+ }
+@@ -132,13 +219,11 @@ function prepareExtensionReload(extension) {
+ 
+ function getDefinitions() {
+     let _definitions = [];
+-    rawDefinitions = global.settings.get_strv('enabled-applets');
++    rawDefinitions = _readWorkspaceAppletEntries();
++    let firstWorkspaceId = _firstWorkspaceId();
+ 
+-    // Upgrade settings if required
+-    rawDefinitions = checkForUpgrade(rawDefinitions);
+-    // Parse all definitions
+     for (let i = 0; i < rawDefinitions.length; i++) {
+-        let appletDefinition = createAppletDefinition(rawDefinitions[i]);
++        let appletDefinition = createAppletDefinition(rawDefinitions[i], firstWorkspaceId);
+         if (appletDefinition) {
+             _definitions.push(appletDefinition);
+         }
+@@ -147,58 +232,59 @@ function getDefinitions() {
+     return _definitions;
+ }
+ 
+-function createAppletDefinition(definition) {
+-    // format used in gsettings is 'panel:location:order:uuid:applet_id' where:
+-    // - panel is something like 'panel1',
+-    // - location is either 'left', 'center' or 'right',
+-    // - order is an integer representing the order of the applet within the panel/location (i.e. 1st, 2nd etc..).
+-    // - applet_id is a unique id assigned to the applet instance when added.
+-    let elements = definition.split(":");
+-    if (elements.length > 4) {
+-        let panelId = parseInt(elements[0].split('panel')[1]);
+-        let panel = Main.panelManager.panels[panelId];
+-        let center = elements[1] === 'center';
+-        let orientation;
+-        let order;
+-
+-        try {
+-            order = parseInt(elements[2]);
+-        } catch(e) {
+-            order = 0;
+-        }
+-
+-        // Panel might not exist. Still keep definition for future use.
+-        if (panel) {
+-            orientation = setOrientationForPanel(panel.panelPosition);
+-        }
+-
+-        let appletDefinition = {
+-            panelId,
+-            orientation,
+-            location_label: elements[1],
+-            center,
+-            order,
+-            uuid: elements[3],
+-            real_uuid: elements[3].replace("!", ""),
+-            applet_id: elements[4]
+-        };
+-
+-        // Its important we check if the definition object already exists before creating a new object, otherwise we are
+-        // creating duplicate references that could cause memory leaks.
+-        let existingDefinition = getAppletDefinition(appletDefinition);
+-
+-        if (existingDefinition) {
+-            return existingDefinition;
+-        }
+-
+-        appletDefinition.applet = null;
++function createAppletDefinition(definition, fallbackWorkspaceId) {
++    // Canonical form:
++    // workspaceId:panelN:zone:order:uuid:applet_id[:overrides]
++    // Legacy form:
++    // panelN:zone:order:uuid:applet_id[:overrides]
++    let parsed = WorkspaceState.parseAppletEntry(definition, fallbackWorkspaceId);
++    if (!parsed) {
++        global.logError("Bad applet definition: " + definition);
++        return null;
++    }
+ 
+-        if (elements.length > 5) appletDefinition.overrides = elements[5].split(',');
+-        return appletDefinition;
++    let panel = Main.panelManager.panels[parsed.panelId];
++    let center = parsed.locationLabel === 'center';
++    let orientation;
++    if (panel)
++        orientation = setOrientationForPanel(panel.panelPosition);
++
++    let appletDefinition = {
++        workspaceId: parsed.workspaceId,
++        panelId: parsed.panelId,
++        orientation,
++        location_label: parsed.locationLabel,
++        center,
++        order: parsed.order,
++        uuid: parsed.uuid,
++        real_uuid: parsed.uuid.replace("!", ""),
++        applet_id: parsed.appletId,
++        overrides: parsed.overrides
++    };
++
++    // Its important we check if the definition object already exists before creating a new object, otherwise we are
++    // creating duplicate references that could cause memory leaks.
++    // Query only scalar identity fields. queryCollection compares with ===,
++    // so an overrides array in the query would never match the existing
++    // definition's array and would orphan every loaded applet on reload.
++    let existingDefinition = getAppletDefinition({
++        workspaceId: appletDefinition.workspaceId,
++        panelId: appletDefinition.panelId,
++        orientation: appletDefinition.orientation,
++        location_label: appletDefinition.location_label,
++        center: appletDefinition.center,
++        order: appletDefinition.order,
++        uuid: appletDefinition.uuid,
++        real_uuid: appletDefinition.real_uuid,
++        applet_id: appletDefinition.applet_id
++    });
++    if (existingDefinition) {
++        existingDefinition.overrides = appletDefinition.overrides;
++        return existingDefinition;
+     }
+ 
+-    global.logError("Bad applet definition: " + definition);
+-    return null;
++    appletDefinition.applet = null;
++    return appletDefinition;
+ }
+ 
+ function setOrientationForPanel(panelPos) {
+@@ -245,6 +331,7 @@ function checkForUpgrade(newEnabledApplets) {
+ 
+ function appletDefinitionsEqual(a, b) {
+     return (a != null && b != null
++        && a.workspaceId === b.workspaceId
+         && a.panelId === b.panelId
+         && a.orientation === b.orientation
+         && a.location_label === b.location_label
+@@ -381,8 +468,9 @@ function addAppletToPanels(extension, appletDefinition, panel = null, user_actio
+         }
+ 
+         // Now actually lock the applets role and set the provider
+-        extension.lockRole(applet);
++        extension.lockRole(applet, appletDefinition.workspaceId);
+ 
++        applet.workspaceId = appletDefinition.workspaceId;
+         applet._order = appletDefinition.order;
+ 
+         let location = getLocation(applet.panel, appletDefinition.location_label);
+@@ -395,7 +483,9 @@ function addAppletToPanels(extension, appletDefinition, panel = null, user_actio
+ 
+         let before = location.get_children()
+             .find(x => {
+-                return x._applet && (x._applet instanceof Applet.Applet) && (appletDefinition.order < x._applet._order)
++                return x._applet && (x._applet instanceof Applet.Applet) &&
++                    x._applet.workspaceId === appletDefinition.workspaceId &&
++                    (appletDefinition.order < x._applet._order)
+             });
+ 
+         if (before) {
+@@ -415,6 +505,10 @@ function addAppletToPanels(extension, appletDefinition, panel = null, user_actio
+         applet._panelLocation = location;
+ 
+         applet.on_applet_added_to_panel_internal(user_action);
++        if (appletDefinition.workspaceId !== _activeWorkspaceId()) {
++            applet.actor.hide();
++            applet.actor.reactive = false;
++        }
+ 
+         removeAppletFromInappropriatePanel (extension, appletDefinition);
+ 
+@@ -426,6 +520,46 @@ function addAppletToPanels(extension, appletDefinition, panel = null, user_actio
+     }
+ }
+ 
++function _isGlobalApplet(definition) {
++    return GLOBAL_APPLET_UUIDS.indexOf(definition.real_uuid) !== -1;
++}
++
++function _globalVisibilityEntries() {
++    return global.settings.get_strv("workspace-global-visibility");
++}
++
++function _isGlobalAppletHidden(definition, workspaceId) {
++    let entries = _globalVisibilityEntries();
++    let prefix = workspaceId + ":" + definition.real_uuid + ":" + definition.applet_id + ":";
++    for (let i = 0; i < entries.length; i++) {
++        if (entries[i].indexOf(prefix) === 0 && entries[i].endsWith(":hidden"))
++            return true;
++    }
++    return false;
++}
++
++function setActiveWorkspace(workspaceId) {
++    for (let i = 0; i < definitions.length; i++) {
++        let definition = definitions[i];
++        if (!definition.applet)
++            continue;
++        let visible = definition.workspaceId === workspaceId;
++        if (_isGlobalApplet(definition))
++            visible = !_isGlobalAppletHidden(definition, workspaceId);
++        try {
++            if (visible) {
++                definition.applet.actor.show();
++                definition.applet.actor.reactive = true;
++            } else {
++                definition.applet.actor.hide();
++                definition.applet.actor.reactive = false;
++            }
++        } catch (e) {
++            global.logError("Failed to update applet workspace visibility: " + e);
++        }
++    }
++}
++
+ function removeAppletFromInappropriatePanel (extension, appletDefinition) {
+     //  We want to ensure that applets placed in a panel can be shown correctly
+     //  - particularly because wide applets will not fit in a vertical panel unless
+@@ -486,35 +620,25 @@ function removeAppletFromInappropriatePanel (extension, appletDefinition) {
+ }
+ 
+ function verticalPanelOverride(appletDefinition) {
+-    let list = global.settings.get_strv('enabled-applets');
+-    for (let i = 0; i < list.length; i++) {
+-        let info = list[i].split(':');
+-        if (info[3] == appletDefinition.uuid && info[4] == appletDefinition.applet_id) {
+-            let overrides;
+-            if (info.length > 5) overrides = info[5].split;
+-            else overrides = [];
+-            overrides.push('orient');
+-            info[5] = overrides.join(',');
+-            list[i] = info.join(':');
+-            break;
+-        }
+-    }
+-
+-    global.settings.set_strv('enabled-applets', list);
++    _rewriteAppletEntry(appletDefinition, function (parsed) {
++        if (parsed.overrides.indexOf('orient') === -1)
++            parsed.overrides.push('orient');
++        return parsed;
++    });
+ }
+ 
+ function removeApplet(appletDefinition) {
+-    let oldList = global.settings.get_strv('enabled-applets');
+-    let newList = []
+-
+-    for (let i = 0; i < oldList.length; i++) {
+-        let info = oldList[i].split(':');
+-        if (info[3] != appletDefinition.uuid || info[4] != appletDefinition.applet_id) {
+-            newList.push(oldList[i]);
+-        }
++    let first = _firstWorkspaceId();
++    let entries = _readWorkspaceAppletEntries();
++    let kept = [];
++    for (let i = 0; i < entries.length; i++) {
++        let parsed = WorkspaceState.parseAppletEntry(entries[i], first);
++        if (!parsed || parsed.workspaceId !== appletDefinition.workspaceId ||
++            parsed.uuid.replace("!", "") !== appletDefinition.real_uuid ||
++            String(parsed.appletId) !== String(appletDefinition.applet_id))
++            kept.push(entries[i]);
+     }
+-
+-    global.settings.set_strv('enabled-applets', newList);
++    _writeWorkspaceAppletEntries(kept);
+ }
+ 
+ function moveApplet(appletDefinition, allowedLayout) {
+@@ -525,7 +649,7 @@ function moveApplet(appletDefinition, allowedLayout) {
+         global.logWarning(allowedLayout==Applet.AllowedLayout.HORIZONTAL);
+         if ((allowedLayout == Applet.AllowedLayout.HORIZONTAL && ['top', 'bottom'].indexOf(panelInfo[2]) != -1) ||
+             (allowedLayout == Applet.AllowedLayout.VERTICAL && ['left', 'right'].indexOf(panelInfo[2]) != -1)) {
+-            panelId = 'panel' + panelInfo[0];
++            panelId = parseInt(panelInfo[0], 10);
+             break;
+         }
+     }
+@@ -537,22 +661,19 @@ function moveApplet(appletDefinition, allowedLayout) {
+         return;
+     }
+ 
+-    let list = global.settings.get_strv('enabled-applets');
+-    for (let i = 0; i < list.length; i++) {
+-        let info = list[i].split(':');
+-        if (info[3] == appletDefinition.uuid && info[4] == appletDefinition.applet_id) {
+-            info[0] = panelId;
+-            list[i] = info.join(':');
+-            break;
+-        }
+-    }
+-
+-    global.settings.set_strv('enabled-applets', list);
++    _rewriteAppletEntry(appletDefinition, function (parsed) {
++        parsed.panelId = panelId;
++        return parsed;
++    });
+ }
+ 
+-function get_role_provider(role) {
+-    if (Extension.Type.APPLET.roles[role]) {
+-        let instances = getRunningInstancesForUuid(Extension.Type.APPLET.roles[role]);
++function get_role_provider(role, workspaceId) {
++    let scope = _roleScope(role, workspaceId);
++    let key = scope + ":" + role;
++    if (Extension.Type.APPLET.roles[key]) {
++        let instances = getRunningInstancesForUuid(
++            Extension.Type.APPLET.roles[key],
++            scope === "global" ? null : scope);
+         if (instances.length > 0) {
+             return instances[0];
+         }
+@@ -560,8 +681,8 @@ function get_role_provider(role) {
+     return null;
+ }
+ 
+-function get_role_provider_exists(role) {
+-    return get_role_provider(role) != null;
++function get_role_provider_exists(role, workspaceId) {
++    return get_role_provider(role, workspaceId) != null;
+ }
+ 
+ function createApplet(extension, appletDefinition, panel = null) {
+@@ -612,6 +733,7 @@ function createApplet(extension, appletDefinition, panel = null) {
+     applet._meta = extension.meta;
+     applet.instance_id = applet_id;
+     applet.panel = panel;
++    applet.workspaceId = appletDefinition.workspaceId;
+     appletDefinition.applet = applet;
+ 
+     Gettext.bindtextdomain(applet._uuid, GLib.get_home_dir() + "/.local/share/locale");
+@@ -649,35 +771,34 @@ function _removeAppletFromPanel(uuid, applet_id) {
+ }
+ 
+ function saveAppletsPositions() {
+-    let enabled = global.settings.get_strv('enabled-applets');
+-    let newEnabled = [];
+-
+-    for (let i = 0; i < enabled.length; i++) {
+-        let info = enabled[i].split(':');
+-        let {applet} = getAppletDefinition({
+-            uuid: info[3],
+-            applet_id: info[4],
+-            location_label: info[1]
+-        });
+-        if (!applet) {
++    let first = _firstWorkspaceId();
++    let entries = _readWorkspaceAppletEntries();
++    let changed = false;
++
++    for (let i = 0; i < entries.length; i++) {
++        let parsed = WorkspaceState.parseAppletEntry(entries[i], first);
++        if (!parsed)
+             continue;
++        let definition = _appletDefinitionByIdentity(
++            parsed.workspaceId, parsed.uuid, parsed.appletId);
++        if (!definition || !definition.applet)
++            continue;
++        let applet = definition.applet;
++        if (applet._newOrder === null)
++            continue;
++        if (applet._newPanelId !== null) {
++            parsed.panelId = applet._newPanelId;
++            parsed.locationLabel = applet._zoneString;
++            applet._newPanelId = null;
+         }
+-        if (applet._newOrder !== null) {
+-            if (applet._newPanelId !== null) {
+-                info[0] = 'panel' + applet._newPanelId;
+-                info[1] = applet._zoneString;
+-                applet._newPanelId = null;
+-            }
+-            info[2] = applet._newOrder;
+-            applet._newOrder = null;
+-            newEnabled.push(info.join(':'));
+-        }
+-        else {
+-            newEnabled.push(enabled[i]);
+-        }
++        parsed.order = applet._newOrder;
++        applet._newOrder = null;
++        entries[i] = WorkspaceState.serializeAppletEntry(parsed, false);
++        changed = true;
+     }
+ 
+-    global.settings.set_strv('enabled-applets', newEnabled);
++    if (changed)
++        _writeWorkspaceAppletEntries(entries);
+ }
+ 
+ // Deprecated, kept for compatibility reasons
+@@ -771,42 +892,60 @@ function unloadAppletsOnPanel (panelId) {
+ }
+ 
+ function copyAppletConfiguration(panelId) {
+-    clipboard = definitions.filter(definition => definition.panelId === panelId);
++    let active = _activeWorkspaceId();
++    clipboard = definitions.filter(definition =>
++        definition.workspaceId === active && definition.panelId === panelId);
+ }
+ 
+ function clearAppletConfiguration(panelId) {
+-    rawDefinitions = global.settings.get_strv("enabled-applets");
+-    let rawDefinitionsCopy = rawDefinitions.slice();
+-    for (let i = 0; i < rawDefinitions.length; i++) {
+-        let rawDefinition = rawDefinitions[i].split(':');
+-        if (parseInt(rawDefinition[0].split('panel')[1]) === panelId) {
+-            rawDefinitionsCopy.splice(rawDefinitionsCopy.indexOf(rawDefinitions[i]), 1);
+-        }
++    let first = _firstWorkspaceId();
++    let active = _activeWorkspaceId();
++    let entries = _readWorkspaceAppletEntries();
++    let kept = [];
++    for (let i = 0; i < entries.length; i++) {
++        let parsed = WorkspaceState.parseAppletEntry(entries[i], first);
++        if (!parsed || parsed.workspaceId !== active ||
++            parsed.panelId !== panelId)
++            kept.push(entries[i]);
+     }
+-    global.settings.set_strv("enabled-applets", rawDefinitionsCopy);
++    _writeWorkspaceAppletEntries(kept);
+ }
+ 
+ function pasteAppletConfiguration(panelId) {
+     clearAppletConfiguration(panelId);
+ 
+     let skipped = false;
+-
+-    rawDefinitions = global.settings.get_strv("enabled-applets");
++    let active = _activeWorkspaceId();
++    let entries = _readWorkspaceAppletEntries();
+     let nextId = global.settings.get_int("next-applet-id");
++    let activeDefinitions = definitions.filter(definition =>
++        definition.workspaceId === active);
+ 
+     for (let i = 0; i < clipboard.length; i++) {
+         let {uuid, location_label, order} = clipboard[i];
++        let realUuid = uuid.replace("!", "");
+         let max = Extension.get_max_instances(uuid, Extension.Type.APPLET);
+-        if (max === -1 || rawDefinitions.filter(a => a.split(":")[3] === uuid).length < max) {
+-            rawDefinitions.push(`panel${panelId}:${location_label}:${order}:${uuid}:${nextId}`);
+-            nextId ++;
++        let count = activeDefinitions.filter(definition =>
++            definition.real_uuid === realUuid).length;
++        if (max === -1 || count < max) {
++            entries.push(WorkspaceState.serializeAppletEntry({
++                workspaceId: active,
++                panelId: panelId,
++                locationLabel: location_label,
++                order: order,
++                uuid: uuid,
++                appletId: nextId,
++                overrides: []
++            }, false));
++            nextId++;
++            count++;
+         } else {
+             skipped = true;
+         }
+     }
+ 
+     global.settings.set_int("next-applet-id", nextId);
+-    global.settings.set_strv("enabled-applets", rawDefinitions);
++    _writeWorkspaceAppletEntries(entries);
+ 
+     if (skipped) {
+         let dialog = new ModalDialog.NotifyDialog(_("Certain applets do not allow multiple instances or were at their max number of instances so were not copied"));
+@@ -814,11 +953,12 @@ function pasteAppletConfiguration(panelId) {
+     }
+ }
+ 
+-function getRunningInstancesForUuid(uuid) {
++function getRunningInstancesForUuid(uuid, workspaceId) {
+     let definitions = filterDefinitionsByUUID(uuid);
+     let result = [];
+     for (let i = 0; i < definitions.length; i++) {
+-        if (definitions[i].applet != null) {
++        if (definitions[i].applet != null &&
++            (!workspaceId || definitions[i].workspaceId === workspaceId)) {
+             result.push(definitions[i].applet);
+         }
+     }
+diff --git a/js/ui/extension.js b/js/ui/extension.js
+index 08197a7..16da2b0 100644
+--- a/js/ui/extension.js
++++ b/js/ui/extension.js
+@@ -412,7 +412,7 @@ Extension.prototype = {
+         }
+     },
+ 
+-    lockRole: function(roleProvider) {
++    lockRole: function(roleProvider, roleScope = "global") {
+         if (this.meta && this.meta.role) {
+             let meta_role_list_str = this.meta.role;
+             let meta_roles = meta_role_list_str.replaceAll(" ", "").split(",");
+@@ -420,8 +420,10 @@ Extension.prototype = {
+             let avail_roles = [];
+ 
+             for (let role of meta_roles) {
+-                if (Type[this.upperType].roles[role] !== this.uuid) {
+-                    if (Type[this.upperType].roles[role] != null) {
++                let scope = role === "tray" ? "global" : roleScope;
++                let key = scope + ":" + role;
++                if (Type[this.upperType].roles[key] !== this.uuid) {
++                    if (Type[this.upperType].roles[key] != null) {
+                         continue;
+                     }
+ 
+@@ -435,9 +437,10 @@ Extension.prototype = {
+ 
+             if (roleProvider != null) {
+                 for (let role of avail_roles) {
+-                    Type[this.upperType].roles[role] = this.uuid;
++                    let scope = role === "tray" ? "global" : roleScope;
++                    Type[this.upperType].roles[scope + ":" + role] = this.uuid;
+                     this.roleProvider = roleProvider;
+-                    global.log(`Role locked: ${role}`);
++                    global.log(`Role locked: ${scope}:${role}`);
+                 }
+             }
+         }
+@@ -450,11 +453,14 @@ Extension.prototype = {
+             let meta_role_list_str = this.meta.role;
+             let meta_roles = meta_role_list_str.replaceAll(" ", "").split(",");
+ 
+-            for (let role of meta_roles) {
+-                if (Type[this.upperType].roles[role] === this.uuid) {
+-                    Type[this.upperType].roles[role] = null;
++            for (let key of Object.keys(Type[this.upperType].roles)) {
++                if (Type[this.upperType].roles[key] !== this.uuid)
++                    continue;
++                let role = key.substring(key.indexOf(":") + 1);
++                if (meta_roles.indexOf(role) !== -1) {
++                    Type[this.upperType].roles[key] = null;
+                     this.roleProvider = null;
+-                    global.log(`Role unlocked: ${role}`);
++                    global.log(`Role unlocked: ${key}`);
+                 }
+             }
+         }
+diff --git a/js/ui/panel.js b/js/ui/panel.js
+index 73b09d2..eea9963 100644
+--- a/js/ui/panel.js
++++ b/js/ui/panel.js
+@@ -1708,10 +1708,12 @@ PanelContextMenu.prototype = {
+         this.actor.hide();
+         this.panelId = panelId;
+ 
+-        let moreSettingsMenuItem = new SettingsLauncher(_("Panel settings"), "panel --panel " + panelId, "xsi-cog");
++        let workspaceId = Main.getActiveWorkspaceId ? Main.getActiveWorkspaceId() : "";
++        let workspaceArg = workspaceId ? " --workspace " + workspaceId : "";
++        let moreSettingsMenuItem = new SettingsLauncher(_("Panel settings"), "panel --panel " + panelId + workspaceArg, "xsi-cog");
+         this.addMenuItem(moreSettingsMenuItem);
+ 
+-        let applet_settings_item = new SettingsLauncher(_("Applets"), "applets --panel " + panelId, "xsi-addon");
++        let applet_settings_item = new SettingsLauncher(_("Applets"), "applets --panel " + panelId + workspaceArg, "xsi-addon");
+         this.addMenuItem(applet_settings_item);
+ 
+         let menu = this;
+@@ -1868,7 +1870,9 @@ PanelZoneDNDHandler.prototype = {
+         }
+ 
+         let vertical_panel = this._panelZone.get_parent()._delegate.is_vertical;
+-        let children = this._panelZone.get_children();
++        let activeWorkspaceId = Main.getActiveWorkspaceId ? Main.getActiveWorkspaceId() : "";
++        let children = this._panelZone.get_children().filter(child =>
++            !child._applet || child._applet.workspaceId === activeWorkspaceId);
+         let horizontal_rtl = St.Widget.get_default_direction () === St.TextDirection.RTL && !vertical_panel;
+ 
+         if (this._origAppletCenters == null) {
+@@ -1966,7 +1970,9 @@ PanelZoneDNDHandler.prototype = {
+             }
+         }
+ 
+-        let children = this._panelZone.get_children();
++        let children = this._panelZone.get_children().filter(child =>
++            !child._applet || child._applet.workspaceId === (
++                Main.getActiveWorkspaceId ? Main.getActiveWorkspaceId() : ""));
+         let curAppletPos = 0;
+         let insertAppletPos = -1;
+ 

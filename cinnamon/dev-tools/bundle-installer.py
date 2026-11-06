@@ -7,7 +7,9 @@ the matching variants from the bundled payload, and can add or remove
 instances on the panel or the desktop.
 
 Everything is HOME scoped. No root needed, and running under sudo is
-refused unless --allow-root is passed.
+refused unless --allow-root is passed. The Cinnamon core actions are
+the exception: they request root through pkexec for apt and apt-mark,
+and every one of them accepts --dry-run.
 
 Actions:
     gui         GTK manager (default when $DISPLAY is set and no action)
@@ -16,6 +18,12 @@ Actions:
     status      show what is installed, with versions
     add-instance / remove-instance
     update-check / update
+    core-status / core-install / core-update / core-repair
+    core-rollback / core-hold / core-unhold
+
+Cinnamon applets, desklets, and extensions are supported along with the
+GNOME and KDE ports. On patched Cinnamon cores the manager also writes
+the workspace-applets and workspace-desklets keys when they exist.
 
 Exit codes: 0 ok, 1 action failed, 2 unsupported environment,
 3 a required tool is missing and no fallback applies.
@@ -25,8 +33,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -47,6 +57,14 @@ PANEL_ALIASES = {"workspace-names", "command-launcher", "panel-profiles"}
 GITHUB_RELEASES = (
     "https://api.github.com/repos/CurbSoftware/curb-desktop-widgets/releases/latest"
 )
+CORE_MANIFEST_NAME = "core-manifest.json"
+CORE_MARKER_PATH = Path("/usr/share/cinnamon/curb-workspace-panels/VERSION")
+CORE_PACKAGES = ("cinnamon", "cinnamon-common")
+CORE_NOT_INSTALLED = "not installed"
+CORE_INSTALLED = "installed"
+CORE_UPDATE = "update available"
+CORE_REPAIR = "repair needed"
+CORE_UNSUPPORTED = "unsupported version"
 def _shipped_asset_name(origin: Path | None = None) -> str:
     """Name of this bundle's AppImage.
 
@@ -67,9 +85,9 @@ def _shipped_asset_name(origin: Path | None = None) -> str:
             data = json.loads(manifest.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             break
-        version = str((data.get("bundle") or {}).get("version") or "1.1.0")
+        version = str((data.get("bundle") or {}).get("version") or "2.0.0")
         return "CurbXlets-%s-x86_64.AppImage" % version
-    return "CurbXlets-1.1.0-x86_64.AppImage"
+    return "CurbXlets-2.0.0-x86_64.AppImage"
 
 
 ASSET_NAME = _shipped_asset_name()
@@ -276,11 +294,14 @@ def appimage_path() -> Path | None:
 
 # ---------------------------------------------------------------- helpers
 
-def run(command: list[str], dry: bool = False) -> tuple[bool, str]:
+def run(command: list[str], dry: bool = False, cwd: Path | None = None) -> tuple[bool, str]:
     if dry:
-        log("  would run: " + " ".join(command))
+        prefix = "  would run: "
+        if cwd is not None:
+            prefix += "cd %s && " % cwd
+        log(prefix + " ".join(command))
         return True, ""
-    result = subprocess.run(command, capture_output=True, text=True)
+    result = subprocess.run(command, capture_output=True, text=True, cwd=cwd)
     output = (result.stdout or "").strip()
     if result.returncode != 0 and result.stderr:
         output = (output + "\n" + result.stderr.strip()).strip()
@@ -367,15 +388,78 @@ def gsettings_remove_all(schema: str, key: str, item: str, dry: bool) -> bool:
 
 # ---------------------------------------------------------------- cinnamon
 
+def cinnamon_key(kind: str) -> str:
+    if kind == "applet":
+        return "enabled-applets"
+    if kind == "extension":
+        return "enabled-extensions"
+    return "enabled-desklets"
+
+
 def cinnamon_target(kind: str, uuid: str) -> Path:
-    area = "desklets" if kind == "desklet" else "applets"
+    if kind == "extension":
+        area = "extensions"
+    elif kind == "desklet":
+        area = "desklets"
+    else:
+        area = "applets"
     return Path.home() / ".local" / "share" / "cinnamon" / area / uuid
 
 
+def cinnamon_workspace_key(kind: str) -> str | None:
+    if kind == "applet":
+        return "workspace-applets"
+    if kind == "desklet":
+        return "workspace-desklets"
+    return None
+
+
+def cinnamon_workspace_ids() -> list[str] | None:
+    """Workspace ids from the patched core, or None on stock Cinnamon."""
+    current = gsettings_get("org.cinnamon", "workspace-ids")
+    if not current:
+        return None
+    return [str(item) for item in current if str(item)]
+
+
+def cinnamon_workspace_mode(kind: str) -> bool:
+    key = cinnamon_workspace_key(kind)
+    if key is None or cinnamon_workspace_ids() is None:
+        return False
+    return gsettings_get("org.cinnamon", key) is not None
+
+
+def cinnamon_workspace_entry_uuid(kind: str, entry: str) -> str | None:
+    parts = entry.split(":")
+    if kind == "applet":
+        return parts[4] if len(parts) >= 6 else None
+    return parts[1] if len(parts) >= 5 else None
+
+
+def cinnamon_entry_has_uuid(entry: str, uuid: str) -> bool:
+    """Match the legacy uuid:panel:position form and the panel form."""
+    parts = entry.split(":")
+    if parts and parts[0] == uuid:
+        return True
+    return len(parts) >= 5 and parts[0].startswith("panel") and parts[3] == uuid
+
+
 def cinnamon_enabled_entries(kind: str, uuid: str) -> list[str]:
-    key = "enabled-applets" if kind == "applet" else "enabled-desklets"
+    if kind == "extension":
+        current = gsettings_get("org.cinnamon", "enabled-extensions") or []
+        return [uuid] if uuid in current else []
+    key = cinnamon_key(kind)
     current = gsettings_get("org.cinnamon", key) or []
-    return [entry for entry in current if entry.split(":")[0] == uuid]
+    workspace_key = cinnamon_workspace_key(kind)
+    if workspace_key is not None and cinnamon_workspace_mode(kind):
+        workspace = gsettings_get("org.cinnamon", workspace_key) or []
+        matches = [
+            entry for entry in workspace
+            if cinnamon_workspace_entry_uuid(kind, entry) == uuid
+        ]
+        if matches:
+            return matches
+    return [entry for entry in current if cinnamon_entry_has_uuid(entry, uuid)]
 
 
 def cinnamon_next_desklet_entry(
@@ -396,21 +480,98 @@ def cinnamon_next_desklet_entry(
 
 def cinnamon_next_applet_entry(uuid: str, current: list[str], panel: str = "1") -> str:
     positions = []
+    instances = []
+    panel_name = panel if str(panel).startswith("panel") else "panel" + str(panel)
     for entry in current:
         parts = entry.split(":")
-        if len(parts) == 3 and parts[1].isdigit() and parts[2].lstrip("-").isdigit():
-            positions.append(int(parts[2]))
-    position = max(positions) + 1 if positions else 1
-    return "%s:%s:%d" % (uuid, panel, position)
+        if len(parts) >= 5 and parts[0] == panel_name:
+            if parts[2].lstrip("-").isdigit():
+                positions.append(int(parts[2]))
+            if parts[4].isdigit():
+                instances.append(int(parts[4]))
+    position = max(positions) + 1 if positions else 0
+    instance = max(instances) + 1 if instances else 0
+    return "%s:right:%d:%s:%d" % (panel_name, position, uuid, instance)
+
+
+def cinnamon_next_workspace_applet_entry(
+    workspace_id: str,
+    uuid: str,
+    current: list[str],
+    panel: str = "panel1",
+    zone: str = "right",
+    legacy: list[str] | None = None,
+) -> str:
+    orders = []
+    instances = []
+    for entry in current:
+        parts = entry.split(":")
+        if len(parts) >= 6:
+            if parts[5].isdigit():
+                instances.append(int(parts[5]))
+            if parts[0] == workspace_id and parts[1] == panel and parts[2] == zone:
+                if parts[3].isdigit():
+                    orders.append(int(parts[3]))
+    for entry in legacy or []:
+        parts = entry.split(":")
+        if len(parts) >= 5 and parts[4].isdigit():
+            instances.append(int(parts[4]))
+    order = max(orders) + 1 if orders else 0
+    instance = max(instances) + 1 if instances else 0
+    return "%s:%s:%s:%d:%s:%d" % (workspace_id, panel, zone, order, uuid, instance)
+
+
+def cinnamon_next_workspace_desklet_entry(
+    workspace_id: str,
+    uuid: str,
+    current: list[str],
+    position: tuple[int, int] = DEFAULT_DESKLET_POSITION,
+    legacy: list[str] | None = None,
+) -> str:
+    ids = []
+    offset = 0
+    for entry in current:
+        parts = entry.split(":")
+        if len(parts) >= 5 and parts[1] == uuid and parts[2].isdigit():
+            ids.append(int(parts[2]))
+            if parts[0] == workspace_id:
+                offset += 1
+    for entry in legacy or []:
+        parts = entry.split(":")
+        if len(parts) >= 2 and parts[0] == uuid and parts[1].isdigit():
+            ids.append(int(parts[1]))
+    instance = max(ids) + 1 if ids else 1
+    x, y = position
+    x += DESKLET_OFFSET * offset
+    return "%s:%s:%d:%d:%d" % (workspace_id, uuid, instance, x, y)
+
+
+def cinnamon_workspace_selector(workspace: str | None) -> str | None:
+    ids = cinnamon_workspace_ids()
+    if not ids:
+        return None
+    if workspace is None:
+        return ids[0]
+    value = str(workspace)
+    if value in ids:
+        return value
+    if value.isdigit():
+        index = int(value)
+        if 1 <= index <= len(ids):
+            return ids[index - 1]
+        if 0 <= index < len(ids):
+            return ids[index]
+    warn("unknown workspace: " + value)
+    return None
 
 
 def cinnamon_without_one(uuid: str, current: list[str], all_instances: bool = False) -> list[str]:
     if all_instances:
-        return [entry for entry in current if entry.split(":")[0] != uuid]
+        return [entry for entry in current if not cinnamon_entry_has_uuid(entry, uuid)]
     kept: list[str] = []
     removed = False
     for entry in reversed(current):
-        if not removed and entry.split(":")[0] == uuid:
+        if not removed and cinnamon_entry_has_uuid(entry, uuid):
             removed = True
             continue
         kept.append(entry)
@@ -418,15 +579,128 @@ def cinnamon_without_one(uuid: str, current: list[str], all_instances: bool = Fa
     return kept
 
 
-def cinnamon_enable(kind: str, uuid: str, dry: bool) -> None:
+def cinnamon_without_workspace_instance(
+    kind: str,
+    uuid: str,
+    current: list[str],
+    all_instances: bool = False,
+) -> list[str]:
+    if all_instances:
+        return [
+            entry for entry in current
+            if cinnamon_workspace_entry_uuid(kind, entry) != uuid
+        ]
+    kept: list[str] = []
+    removed = False
+    for entry in reversed(current):
+        if not removed and cinnamon_workspace_entry_uuid(kind, entry) == uuid:
+            removed = True
+            continue
+        kept.append(entry)
+    kept.reverse()
+    return kept
+
+
+def cinnamon_enable_extension(uuid: str, dry: bool) -> bool:
+    current = gsettings_get("org.cinnamon", "enabled-extensions")
+    if current is None:
+        warn("gsettings unavailable; enable %s manually in System Settings" % uuid)
+        return False
+    if uuid in current:
+        ok("already enabled: %s" % uuid)
+        return True
+    if gsettings_set_strv("org.cinnamon", "enabled-extensions", current + [uuid], dry):
+        if not dry:
+            ok("enabled: %s" % uuid)
+        return True
+    warn("could not enable %s; turn it on in System Settings" % uuid)
+    return False
+
+
+def cinnamon_remove_extension(uuid: str, dry: bool) -> bool:
+    current = gsettings_get("org.cinnamon", "enabled-extensions")
+    if current is None:
+        return False
+    kept = [entry for entry in current if entry != uuid]
+    if kept == current:
+        warn("already disabled: %s" % uuid)
+        return False
+    if gsettings_set_strv("org.cinnamon", "enabled-extensions", kept, dry):
+        if not dry:
+            ok("disabled: %s" % uuid)
+        return True
+    return False
+
+
+def cinnamon_add_workspace_instance(
+    kind: str,
+    uuid: str,
+    workspace_id: str,
+    dry: bool,
+) -> bool:
+    key = cinnamon_workspace_key(kind)
+    if key is None:
+        return False
+
+    ids = cinnamon_workspace_ids() or []
+    if ids and workspace_id == ids[0]:
+        legacy_key = cinnamon_key(kind)
+        legacy = gsettings_get("org.cinnamon", legacy_key)
+        if legacy is None:
+            return False
+        if kind == "applet":
+            legacy_entry = cinnamon_next_applet_entry(uuid, legacy)
+        else:
+            legacy_entry = cinnamon_next_desklet_entry(uuid, legacy)
+        if not gsettings_append_unique("org.cinnamon", legacy_key, legacy_entry, dry):
+            warn("could not enable %s in %s" % (uuid, legacy_key))
+            return False
+        if not dry:
+            ok("enabled: %s" % legacy_entry)
+        return True
+
+    current = gsettings_get("org.cinnamon", key)
+    if current is None:
+        warn("gsettings unavailable; enable %s manually in System Settings" % uuid)
+        return False
+    legacy = gsettings_get("org.cinnamon", cinnamon_key(kind)) or []
+    if kind == "applet":
+        entry = cinnamon_next_workspace_applet_entry(
+            workspace_id, uuid, current, legacy=legacy)
+    else:
+        entry = cinnamon_next_workspace_desklet_entry(
+            workspace_id, uuid, current, legacy=legacy)
+    if not gsettings_append_unique("org.cinnamon", key, entry, dry):
+        warn("could not enable %s; add it in System Settings" % uuid)
+        return False
+    if not dry:
+        ok("enabled: %s" % entry)
+    return True
+
+
+def cinnamon_enable(kind: str, uuid: str, dry: bool) -> bool:
+    if kind == "extension":
+        return cinnamon_enable_extension(uuid, dry)
     if cinnamon_enabled_entries(kind, uuid):
         ok("already enabled: %s" % uuid)
-        return
-    cinnamon_add_instance(kind, uuid, dry)
+        return True
+    return cinnamon_add_instance(kind, uuid, dry)
 
 
-def cinnamon_add_instance(kind: str, uuid: str, dry: bool) -> bool:
-    key = "enabled-applets" if kind == "applet" else "enabled-desklets"
+def cinnamon_add_instance(
+    kind: str,
+    uuid: str,
+    dry: bool,
+    workspace: str | None = None,
+) -> bool:
+    if kind == "extension":
+        return cinnamon_enable_extension(uuid, dry)
+    if cinnamon_workspace_mode(kind):
+        workspace_id = cinnamon_workspace_selector(workspace)
+        if workspace_id is None:
+            return False
+        return cinnamon_add_workspace_instance(kind, uuid, workspace_id, dry)
+    key = cinnamon_key(kind)
     current = gsettings_get("org.cinnamon", key)
     if current is None:
         warn("gsettings unavailable; enable %s manually in System Settings" % uuid)
@@ -445,7 +719,32 @@ def cinnamon_add_instance(kind: str, uuid: str, dry: bool) -> bool:
 
 
 def cinnamon_remove_instance(kind: str, uuid: str, dry: bool, all_instances: bool = False) -> bool:
-    key = "enabled-applets" if kind == "applet" else "enabled-desklets"
+    if kind == "extension":
+        return cinnamon_remove_extension(uuid, dry)
+    key = cinnamon_key(kind)
+    if cinnamon_workspace_mode(kind):
+        workspace_key = cinnamon_workspace_key(kind)
+        current = gsettings_get("org.cinnamon", workspace_key)
+        if current is None:
+            return False
+        kept = cinnamon_without_workspace_instance(
+            kind, uuid, current, all_instances=all_instances)
+        workspace_changed = kept != current
+        legacy = gsettings_get("org.cinnamon", key)
+        legacy_changed = False
+        if legacy is not None:
+            legacy_kept = cinnamon_without_one(uuid, legacy, all_instances=all_instances)
+            if legacy_kept != legacy:
+                if not gsettings_set_strv("org.cinnamon", key, legacy_kept, dry):
+                    return False
+                legacy_changed = True
+        if workspace_changed:
+            if not gsettings_set_strv("org.cinnamon", workspace_key, kept, dry):
+                return False
+        if not workspace_changed and not legacy_changed:
+            warn("no instance to remove: %s" % uuid)
+            return False
+        return True
     current = gsettings_get("org.cinnamon", key)
     if current is None:
         return False
@@ -456,8 +755,10 @@ def cinnamon_remove_instance(kind: str, uuid: str, dry: bool, all_instances: boo
     return gsettings_set_strv("org.cinnamon", key, kept, dry)
 
 
-def cinnamon_disable(kind: str, uuid: str, dry: bool) -> None:
-    cinnamon_remove_instance(kind, uuid, dry, all_instances=True)
+def cinnamon_disable(kind: str, uuid: str, dry: bool) -> bool:
+    if kind == "extension":
+        return cinnamon_remove_extension(uuid, dry)
+    return cinnamon_remove_instance(kind, uuid, dry, all_instances=True)
 
 
 def install_cinnamon(entry: dict, root: Path, dry: bool) -> bool:
@@ -495,11 +796,16 @@ def status_cinnamon(entry: dict) -> None:
     target = cinnamon_target(entry["kind"], entry["uuid"])
     version = read_version(target / "metadata.json")
     enabled = cinnamon_enabled_entries(entry["kind"], entry["uuid"])
-    extra = "enabled, %d instance(s)" % len(enabled) if enabled else "disabled"
+    if entry["kind"] == "extension":
+        extra = "enabled" if enabled else "disabled"
+    else:
+        extra = "enabled, %d instance(s)" % len(enabled) if enabled else "disabled"
     describe(entry, version, extra=extra)
 
 
 def add_instance_cinnamon(entry: dict, surface: str, dry: bool) -> bool:
+    if entry["kind"] == "extension":
+        return cinnamon_enable("extension", entry["uuid"], dry)
     wanted = "desktop" if entry["kind"] == "desklet" else "panel"
     if surface != wanted:
         warn("%s belongs on the %s" % (entry.get("name") or entry["uuid"], wanted))
@@ -508,6 +814,339 @@ def add_instance_cinnamon(entry: dict, surface: str, dry: bool) -> bool:
 
 def remove_instance_cinnamon(entry: dict, dry: bool, all_instances: bool = False) -> bool:
     return cinnamon_remove_instance(entry["kind"], entry["uuid"], dry, all_instances=all_instances)
+
+
+def enable_entry_cinnamon(entry: dict, dry: bool) -> bool:
+    return cinnamon_enable(entry["kind"], entry["uuid"], dry)
+
+
+def disable_entry_cinnamon(entry: dict, dry: bool) -> bool:
+    return cinnamon_disable(entry["kind"], entry["uuid"], dry)
+
+
+# ---------------------------------------------------------------- cinnamon core
+
+def load_core_manifest(root: Path) -> dict | None:
+    """Load payload/core-manifest.json for the patched Cinnamon core."""
+    path = root / CORE_MANIFEST_NAME
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    try:
+        schema = int(payload.get("schemaVersion"))
+    except (TypeError, ValueError):
+        return None
+    if schema != 1 or not isinstance(payload.get("cinnamon"), dict):
+        return None
+    return payload
+
+
+def core_manifest_data(manifest: dict | None) -> dict:
+    if not isinstance(manifest, dict):
+        return {}
+    nested = manifest.get("core")
+    if isinstance(nested, dict) and isinstance(nested.get("cinnamon"), dict):
+        return nested
+    return manifest
+
+
+def core_releases(manifest: dict | None) -> dict[str, dict]:
+    cinnamon = core_manifest_data(manifest).get("cinnamon")
+    if not isinstance(cinnamon, dict):
+        return {}
+    return {
+        str(version): release
+        for version, release in cinnamon.items()
+        if isinstance(release, dict)
+    }
+
+
+def core_release(manifest: dict | None, version: str | None) -> dict | None:
+    releases = core_releases(manifest)
+    if not version:
+        return None
+    if version in releases:
+        return releases[version]
+    normalized = parse_cinnamon_version(str(version))
+    return releases.get(normalized) if normalized else None
+
+
+def parse_cinnamon_version(text: str) -> str | None:
+    match = re.search(r"(\d+\.\d+(?:\.\d+)?)", text or "")
+    return match.group(1) if match else None
+
+
+def detect_cinnamon_version() -> str | None:
+    commands = (
+        ["cinnamon", "--version"],
+        ["dpkg-query", "-W", "-f=${Version}", "cinnamon"],
+    )
+    for command in commands:
+        success, output = run(command)
+        if not success:
+            continue
+        version = parse_cinnamon_version(output)
+        if version:
+            return version
+    return None
+
+
+def core_package_versions(names: tuple[str, ...] = CORE_PACKAGES) -> dict[str, str | None]:
+    versions: dict[str, str | None] = {}
+    for name in names:
+        success, output = run(["dpkg-query", "-W", "-f=${Version}", name])
+        value = output.strip() if success else ""
+        versions[name] = value or None
+    return versions
+
+
+def read_core_marker(path: Path | None = None) -> str | None:
+    target = path or CORE_MARKER_PATH
+    if not target.is_file():
+        return None
+    try:
+        return target.read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
+def core_status(
+    manifest: dict | None,
+    version: str | None = None,
+    marker: str | None = None,
+    packages: dict[str, str | None] | None = None,
+) -> dict:
+    """Classify the installed core against the bundled core manifest."""
+    detected = version or detect_cinnamon_version()
+    release = core_release(manifest, detected)
+    installed_marker = marker if marker is not None else read_core_marker()
+    installed = packages if packages is not None else core_package_versions()
+    result = {
+        "state": CORE_UNSUPPORTED,
+        "version": detected,
+        "release": release,
+        "targetVersion": release.get("version") if release else None,
+        "marker": installed_marker,
+        "expectedMarker": release.get("marker") if release else None,
+        "packages": installed,
+    }
+    if detected is None or release is None:
+        return result
+    if not installed_marker:
+        result["state"] = CORE_NOT_INSTALLED
+        return result
+
+    expected = str(release.get("marker") or "")
+    if expected and installed_marker != expected:
+        if version_newer(expected, installed_marker):
+            result["state"] = CORE_UPDATE
+        else:
+            result["state"] = CORE_INSTALLED
+        return result
+
+    missing = [name for name in CORE_PACKAGES if not installed.get(name)]
+    target = str(release.get("version") or "")
+    drifted = []
+    for name, value in installed.items():
+        if not value:
+            continue
+        plain = value.split(":", 1)[-1]
+        if detected and parse_version(plain) != parse_version(detected):
+            drifted.append(name)
+        elif target and not plain.startswith(target):
+            drifted.append(name)
+    result["state"] = CORE_REPAIR if missing or drifted else CORE_INSTALLED
+    return result
+
+
+def print_core_status(manifest: dict | None) -> None:
+    info = core_status(manifest)
+    log("  Cinnamon version: %s" % (info["version"] or "unknown"))
+    log("  Core status: %s" % info["state"])
+    if info["release"] is not None:
+        log("  Core package: %s" % info["targetVersion"])
+        log("  Core marker: installed %s, bundle %s"
+            % (info["marker"] or "none", info["expectedMarker"] or "none"))
+    for name in CORE_PACKAGES:
+        log("  %-16s %s" % (name, (info["packages"] or {}).get(name) or "not installed"))
+
+
+def core_cache_root() -> Path:
+    return Path.home() / ".cache" / "curbxlets" / "core"
+
+
+def core_stock_dir() -> Path:
+    return core_cache_root() / "stock"
+
+
+def core_download_dir(version: str) -> Path:
+    return core_cache_root() / version
+
+
+def core_stock_packages() -> list[Path]:
+    stock = core_stock_dir()
+    if not stock.is_dir():
+        return []
+    found: list[Path] = []
+    for name in CORE_PACKAGES:
+        found.extend(sorted(stock.glob(name + "_*.deb")))
+    return found
+
+
+def core_package_url(release: dict, package: dict) -> str | None:
+    for key in ("url", "download", "browser_download_url"):
+        value = package.get(key)
+        if value:
+            return str(value)
+    filename = package.get("file")
+    if filename and str(filename).startswith(("http://", "https://")):
+        return str(filename)
+    for key in ("assetBaseUrl", "baseUrl", "releaseUrl"):
+        base = release.get(key)
+        if base and filename:
+            return str(base).rstrip("/") + "/" + str(filename)
+    return None
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def download_core_package(
+    url: str,
+    target: Path,
+    expected_sha256: str,
+    dry: bool = False,
+) -> bool:
+    if dry:
+        log("  would download: %s -> %s" % (url, target))
+        log("  would verify sha256: %s" % expected_sha256)
+        return True
+    target.parent.mkdir(parents=True, exist_ok=True)
+    incoming = target.with_name(target.name + ".part")
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            incoming.write_bytes(response.read())
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        err("could not download %s: %s" % (url, error))
+        if incoming.exists():
+            incoming.unlink()
+        return False
+    actual = sha256_file(incoming)
+    if actual.lower() != expected_sha256.strip().lower():
+        err("checksum mismatch for %s: expected %s, got %s"
+            % (target.name, expected_sha256, actual))
+        incoming.unlink()
+        return False
+    os.replace(incoming, target)
+    return True
+
+
+def run_in_dir(command: list[str], dry: bool, cwd: Path) -> tuple[bool, str]:
+    """Run a command in cwd, printing the directory in dry-run output."""
+    if dry:
+        log("  in: %s" % cwd)
+        return run(command, True)
+    return run(command, False, cwd=cwd)
+
+
+def cache_stock_packages(dry: bool = False) -> bool:
+    """Cache the currently installed stock debs before replacing them."""
+    found: dict[str, int] = {name: 0 for name in CORE_PACKAGES}
+    for path in core_stock_packages():
+        for name in CORE_PACKAGES:
+            if path.name.startswith(name + "_"):
+                found[name] += 1
+    if all(count for count in found.values()):
+        log("  stock packages already cached in %s" % core_stock_dir())
+        return True
+    command = ["apt", "download", *CORE_PACKAGES]
+    if dry:
+        run_in_dir(command, True, core_stock_dir())
+        return True
+    core_stock_dir().mkdir(parents=True, exist_ok=True)
+    success, output = run_in_dir(command, False, core_stock_dir())
+    if not success:
+        err("could not cache stock packages: " + (output or "apt download failed"))
+        return False
+    return True
+
+
+def pkexec_core(arguments: list[str], dry: bool = False, cwd: Path | None = None) -> bool:
+    if cwd is None:
+        success, output = run(["pkexec", *arguments], dry)
+    else:
+        success, output = run_in_dir(["pkexec", *arguments], dry, cwd)
+    if not success and output:
+        err(output)
+    return success
+
+
+def core_install(manifest: dict | None, version: str | None = None, dry: bool = False) -> bool:
+    release = core_release(manifest, version or detect_cinnamon_version())
+    if release is None:
+        err("this Cinnamon version is not supported by the bundle")
+        return False
+    packages = release.get("packages") or []
+    if not packages:
+        err("the core manifest lists no packages for this version")
+        return False
+    target_version = str(release.get("version") or version or "core")
+    destination = core_download_dir(target_version)
+    staged: list[Path] = []
+    for package in packages:
+        if not isinstance(package, dict):
+            err("the core manifest has an invalid package entry")
+            return False
+        name = str(package.get("name") or "")
+        filename = str(package.get("file") or "")
+        digest = str(package.get("sha256") or "")
+        if not name or not filename or not digest:
+            err("the core manifest package is missing name, file, or sha256")
+            return False
+        url = core_package_url(release, package)
+        if not url:
+            err("no download URL for core package " + name)
+            return False
+        target = destination / Path(filename).name
+        if not download_core_package(url, target, digest, dry):
+            return False
+        staged.append(target)
+    if not cache_stock_packages(dry):
+        return False
+    install = ["apt", "install", "-y", "--allow-downgrades"] + ["./" + path.name for path in staged]
+    if not pkexec_core(install, dry, cwd=destination):
+        return False
+    return core_hold(dry)
+
+
+def core_rollback(dry: bool = False) -> bool:
+    stock = core_stock_packages()
+    if not stock:
+        err("no cached stock packages; install once while stock Cinnamon is present")
+        return False
+    install = ["apt", "install", "-y", "--allow-downgrades"] + ["./" + path.name for path in stock]
+    if not pkexec_core(install, dry, cwd=core_stock_dir()):
+        return False
+    return core_unhold(dry)
+
+
+def core_hold(dry: bool = False) -> bool:
+    return pkexec_core(["apt-mark", "hold", *CORE_PACKAGES], dry)
+
+
+def core_unhold(dry: bool = False) -> bool:
+    return pkexec_core(["apt-mark", "unhold", *CORE_PACKAGES], dry)
 
 
 # ---------------------------------------------------------------- gnome
@@ -617,6 +1256,21 @@ def add_instance_gnome(entry: dict, surface: str, dry: bool) -> bool:
 def remove_instance_gnome(entry: dict, dry: bool, all_instances: bool = False) -> bool:
     if gnome_disable(entry["uuid"], dry):
         ok("disabled: %s" % entry["uuid"])
+        return True
+    return False
+
+
+def enable_entry_gnome(entry: dict, dry: bool) -> bool:
+    if uuid_enabled_gnome(entry["uuid"]):
+        ok("already enabled: %s" % entry["uuid"])
+        return True
+    return gnome_enable(entry["uuid"], dry)
+
+
+def disable_entry_gnome(entry: dict, dry: bool) -> bool:
+    if gnome_disable(entry["uuid"], dry):
+        if not dry:
+            ok("disabled: %s" % entry["uuid"])
         return True
     return False
 
@@ -846,6 +1500,24 @@ REMOVE_INSTANCE = {
     "kde": remove_instance_kde,
 }
 
+ENABLE = {
+    "cinnamon": enable_entry_cinnamon,
+    "gnome": enable_entry_gnome,
+}
+
+DISABLE = {
+    "cinnamon": disable_entry_cinnamon,
+    "gnome": disable_entry_gnome,
+}
+
+
+def entry_enabled(desktop: str, entry: dict) -> bool | None:
+    if desktop == "cinnamon":
+        return bool(cinnamon_enabled_entries(entry["kind"], entry["uuid"]))
+    if desktop == "gnome":
+        return uuid_enabled_gnome(entry["uuid"])
+    return None
+
 FILES_INSTALLED = {
     "cinnamon": files_installed_cinnamon,
     "gnome": files_installed_gnome,
@@ -916,6 +1588,9 @@ def launch_gui(manifest: dict, desktop: str, root: Path) -> int:
             self.desktop = desktop
             self.manifest = manifest
             self.entries = resolve_entries(manifest, desktop, None)
+            self.core_manifest = load_core_manifest(root)
+            self._core_status = None
+            self.core_page = None
 
             layout = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             layout.set_border_width(12)
@@ -936,9 +1611,29 @@ def launch_gui(manifest: dict, desktop: str, root: Path) -> int:
             self.update_box.hide()
             self._update = None
 
+            self.notebook = Gtk.Notebook()
+            layout.pack_start(self.notebook, True, True, 0)
+            self.notebook.append_page(self.build_xlet_page(), Gtk.Label(label="Xlets"))
+            if self.desktop == "cinnamon":
+                self.core_page = self.build_core_page()
+                self.notebook.append_page(self.core_page, Gtk.Label(label="Cinnamon Core"))
+
+            bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            close_button = Gtk.Button(label="Close")
+            close_button.connect("clicked", lambda *_: self.destroy())
+            bottom.pack_end(close_button, False, False, 0)
+            layout.pack_start(bottom, False, False, 0)
+
+            self.refresh()
+            if self.core_page is not None:
+                self.refresh_core()
+            GLib.idle_add(self.check_update)
+
+        def build_xlet_page(self) -> Gtk.Box:
+            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             scroller = Gtk.ScrolledWindow()
             scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-            layout.pack_start(scroller, True, True, 0)
+            page.pack_start(scroller, True, True, 0)
             self.list_box = Gtk.ListBox()
             self.list_box.set_selection_mode(Gtk.SelectionMode.NONE)
             scroller.add(self.list_box)
@@ -948,15 +1643,114 @@ def launch_gui(manifest: dict, desktop: str, root: Path) -> int:
             install_all.connect("clicked", lambda *_: self.run_all("install"))
             uninstall_all = Gtk.Button(label="Uninstall all")
             uninstall_all.connect("clicked", lambda *_: self.run_all("uninstall"))
-            close_button = Gtk.Button(label="Close")
-            close_button.connect("clicked", lambda *_: self.destroy())
             buttons.pack_start(install_all, False, False, 0)
             buttons.pack_start(uninstall_all, False, False, 0)
-            buttons.pack_end(close_button, False, False, 0)
-            layout.pack_start(buttons, False, False, 0)
+            page.pack_start(buttons, False, False, 0)
+            return page
 
-            self.refresh()
-            GLib.idle_add(self.check_update)
+        def build_core_page(self) -> Gtk.Box:
+            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            page.set_border_width(12)
+            self.core_version_label = Gtk.Label(xalign=0)
+            self.core_state_label = Gtk.Label(xalign=0)
+            self.core_package_label = Gtk.Label(xalign=0)
+            self.core_marker_label = Gtk.Label(xalign=0)
+            self.core_packages_label = Gtk.Label(xalign=0)
+            self.core_packages_label.set_line_wrap(True)
+            for label in (
+                self.core_version_label,
+                self.core_state_label,
+                self.core_package_label,
+                self.core_marker_label,
+                self.core_packages_label,
+            ):
+                page.pack_start(label, False, False, 0)
+
+            self.core_buttons = {}
+            actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            for name, action in (
+                ("Install", "install"),
+                ("Update", "update"),
+                ("Repair", "repair"),
+                ("Rollback", "rollback"),
+                ("Hold", "hold"),
+                ("Unhold", "unhold"),
+            ):
+                button = Gtk.Button(label=name)
+                button.connect("clicked", lambda *_e, item=action: self.on_core_action(item))
+                self.core_buttons[name] = button
+                actions.pack_start(button, False, False, 0)
+            page.pack_start(actions, False, False, 0)
+            workspace_button = Gtk.Button(label="Workspace profiles")
+            workspace_button.connect("clicked", lambda *_: self.open_workspace_profiles())
+            page.pack_start(workspace_button, False, False, 0)
+            return page
+
+        def open_workspace_profiles(self) -> None:
+            """Open the applet settings page that hosts Panel Profiles."""
+            if which("cinnamon-settings") is None:
+                err("cinnamon-settings is not available")
+                return
+            try:
+                subprocess.Popen(["cinnamon-settings", "applets"])
+            except OSError as error:
+                err("could not open cinnamon-settings: " + str(error))
+
+        def refresh_core(self) -> None:
+            if self.core_page is None:
+                return
+            if self.core_manifest is None:
+                self.core_version_label.set_text("Cinnamon version: unknown")
+                self.core_state_label.set_text("Core status: no core manifest in this bundle")
+                self.core_package_label.set_text("")
+                self.core_marker_label.set_text("")
+                self.core_packages_label.set_text("")
+                for button in self.core_buttons.values():
+                    button.set_sensitive(False)
+                return
+            info = core_status(self.core_manifest)
+            self._core_status = info
+            self.core_version_label.set_text(
+                "Cinnamon version: %s" % (info["version"] or "unknown"))
+            self.core_state_label.set_text("Core status: %s" % info["state"])
+            self.core_package_label.set_text(
+                "Core package: %s" % (info["targetVersion"] or "not in this bundle"))
+            self.core_marker_label.set_text(
+                "Core marker: installed %s, bundle %s"
+                % (info["marker"] or "none", info["expectedMarker"] or "none"))
+            packages = info["packages"] or {}
+            self.core_packages_label.set_text(
+                "Packages: " + ", ".join(
+                    "%s %s" % (name, packages.get(name) or "not installed")
+                    for name in CORE_PACKAGES
+                ))
+            state = info["state"]
+            self.core_buttons["Install"].set_sensitive(state == CORE_NOT_INSTALLED)
+            self.core_buttons["Update"].set_sensitive(state == CORE_UPDATE)
+            self.core_buttons["Repair"].set_sensitive(state == CORE_REPAIR)
+            self.core_buttons["Rollback"].set_sensitive(bool(core_stock_packages()))
+            held = state in (CORE_INSTALLED, CORE_UPDATE, CORE_REPAIR)
+            self.core_buttons["Hold"].set_sensitive(held)
+            self.core_buttons["Unhold"].set_sensitive(held)
+
+        def on_core_action(self, action: str) -> None:
+            info = self._core_status or {}
+            release = info.get("release") or {}
+            min_appimage = release.get("minAppImage")
+            if (action in ("install", "update", "repair") and min_appimage and
+                    version_newer(str(min_appimage), bundle_version(self.manifest))):
+                err("this core needs CurbXlets %s or newer; this bundle is %s"
+                    % (min_appimage, bundle_version(self.manifest)))
+                return
+            if action in ("install", "update", "repair"):
+                core_install(self.core_manifest, info.get("version"), False)
+            elif action == "rollback":
+                core_rollback(False)
+            elif action == "hold":
+                core_hold(False)
+            elif action == "unhold":
+                core_unhold(False)
+            self.refresh_core()
 
         def refresh(self) -> None:
             for child in list(self.list_box.get_children()):
@@ -968,14 +1762,16 @@ def launch_gui(manifest: dict, desktop: str, root: Path) -> int:
         def row_for(self, entry: dict) -> Gtk.ListBoxRow:
             installed = FILES_INSTALLED[self.desktop](entry)
             surface = entry_surface(entry)
+            kind = entry.get("kind")
             name = entry.get("name") or entry_key(entry)
             version = entry.get("version") or ""
+            enabled = entry_enabled(self.desktop, entry) if installed else None
             state = "installed" if installed else "not installed"
-            if self.desktop == "cinnamon" and installed:
-                count = len(cinnamon_enabled_entries(entry["kind"], entry["uuid"]))
+            if installed and self.desktop == "cinnamon" and kind != "extension":
+                count = len(cinnamon_enabled_entries(kind, entry["uuid"]))
                 state = "%s, %d instance(s)" % (state, count)
-            elif self.desktop == "gnome" and installed:
-                state = "enabled" if uuid_enabled_gnome(entry["uuid"]) else "installed, disabled"
+            elif installed and enabled is not None:
+                state = "%s, %s" % (state, "enabled" if enabled else "disabled")
 
             row = Gtk.ListBoxRow()
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -991,16 +1787,32 @@ def launch_gui(manifest: dict, desktop: str, root: Path) -> int:
             uninstall = Gtk.Button(label="Uninstall")
             uninstall.set_sensitive(installed)
             uninstall.connect("clicked", lambda *_e, item=entry: self.uninstall_entry(item))
-            add_desktop = Gtk.Button(label="Add to desktop")
-            add_panel = Gtk.Button(label="Add to panel")
-            add_desktop.set_sensitive(installed and (self.desktop == "kde" or surface == "desktop"))
-            add_panel.set_sensitive(installed and (self.desktop == "kde" or surface == "panel"))
-            add_desktop.connect("clicked", lambda *_e, item=entry: self.place_entry(item, "desktop"))
-            add_panel.connect("clicked", lambda *_e, item=entry: self.place_entry(item, "panel"))
-            remove = Gtk.Button(label="Remove instance")
-            remove.set_sensitive(installed)
-            remove.connect("clicked", lambda *_e, item=entry: self.remove_entry(item))
-            for widget in (install, add_desktop, add_panel, remove, uninstall):
+            widgets = [install]
+            if kind != "extension":
+                add_desktop = Gtk.Button(label="Add to desktop")
+                add_panel = Gtk.Button(label="Add to panel")
+                add_desktop.set_sensitive(
+                    installed and (self.desktop == "kde" or surface == "desktop"))
+                add_panel.set_sensitive(
+                    installed and (self.desktop == "kde" or surface == "panel"))
+                add_desktop.connect("clicked", lambda *_e, item=entry: self.place_entry(item, "desktop"))
+                add_panel.connect("clicked", lambda *_e, item=entry: self.place_entry(item, "panel"))
+                widgets.extend([add_desktop, add_panel])
+            if self.desktop in ENABLE:
+                enable = Gtk.Button(label="Enable")
+                enable.set_sensitive(installed and not enabled)
+                enable.connect("clicked", lambda *_e, item=entry: self.enable_entry(item))
+                disable = Gtk.Button(label="Disable")
+                disable.set_sensitive(installed and bool(enabled))
+                disable.connect("clicked", lambda *_e, item=entry: self.disable_entry(item))
+                widgets.extend([enable, disable])
+            if kind != "extension":
+                remove = Gtk.Button(label="Remove instance")
+                remove.set_sensitive(installed)
+                remove.connect("clicked", lambda *_e, item=entry: self.remove_entry(item))
+                widgets.append(remove)
+            widgets.append(uninstall)
+            for widget in widgets:
                 actions.pack_start(widget, False, False, 0)
             box.pack_start(actions, False, False, 0)
             row.add(box)
@@ -1024,6 +1836,18 @@ def launch_gui(manifest: dict, desktop: str, root: Path) -> int:
         def remove_entry(self, entry: dict) -> None:
             REMOVE_INSTANCE[self.desktop](entry, False)
             self.refresh()
+
+        def enable_entry(self, entry: dict) -> None:
+            handler = ENABLE.get(self.desktop)
+            if handler is not None:
+                handler(entry, False)
+                self.refresh()
+
+        def disable_entry(self, entry: dict) -> None:
+            handler = DISABLE.get(self.desktop)
+            if handler is not None:
+                handler(entry, False)
+                self.refresh()
 
         def run_all(self, action: str) -> None:
             for entry in self.entries:
@@ -1087,6 +1911,8 @@ def parser() -> argparse.ArgumentParser:
         choices=[
             "gui", "install", "uninstall", "status",
             "add-instance", "remove-instance", "update-check", "update",
+            "core-status", "core-install", "core-update", "core-repair",
+            "core-rollback", "core-hold", "core-unhold",
         ],
     )
     result.add_argument("--desktop", choices=DESKTOPS,
@@ -1114,6 +1940,10 @@ def parser() -> argparse.ArgumentParser:
         "--all",
         action="store_true",
         help="remove every instance of the widget (remove-instance)",
+    )
+    result.add_argument(
+        "--workspace",
+        help="workspace id or 1-based index for add-instance on patched Cinnamon",
     )
     result.add_argument("widget", nargs="?", help="alias for add-instance or remove-instance")
     return result
@@ -1146,7 +1976,9 @@ def main() -> int:
     # was rejected as an unrecognized argument.
     args = parser().parse_intermixed_args()
 
-    if os.geteuid() == 0 and not args.allow_root and not args.list and args.action not in ("status", "update-check"):
+    if os.geteuid() == 0 and not args.allow_root and not args.list and args.action not in (
+        "status", "update-check", "core-status",
+    ):
         err("running as root; everything this installer touches is per-user. "
             "Run it as your own account, or pass --allow-root to override")
         return EXIT_FAILED
@@ -1165,12 +1997,62 @@ def main() -> int:
             for entry in manifest.get("desktops", {}).get(desktop, []):
                 log("  %-24s version %s (%s)"
                     % (entry.get("name"), entry.get("version"), entry_surface(entry)))
+        core = load_core_manifest(root)
+        if core is not None:
+            log("\ncinnamon core:")
+            for version, release in core_releases(core).items():
+                log("  %-24s version %s (marker %s)"
+                    % (version, release.get("version"), release.get("marker")))
         return EXIT_OK
 
     desktop = detect_desktop(args.desktop)
     if desktop is None:
         err("could not detect the desktop; pass --desktop=%s" % "|".join(DESKTOPS))
         return EXIT_UNSUPPORTED
+
+    if args.action and args.action.startswith("core-"):
+        if desktop != "cinnamon":
+            err("Cinnamon core actions only apply to the Cinnamon desktop")
+            return EXIT_UNSUPPORTED
+        core = load_core_manifest(root)
+        if core is None:
+            err("the bundle has no core-manifest.json")
+            return EXIT_UNSUPPORTED
+        log("Detected desktop: %s" % desktop)
+        log(environment_label(desktop))
+        if args.action == "core-status":
+            log("")
+            print_core_status(core)
+            return EXIT_OK
+        release = core_release(core, detect_cinnamon_version())
+        min_appimage = release.get("minAppImage") if release else None
+        current_bundle = bundle_version(manifest)
+        if (args.action in ("core-install", "core-update", "core-repair") and
+                min_appimage and current_bundle and
+                version_newer(str(min_appimage), current_bundle)):
+            err("this core needs CurbXlets %s or newer; this bundle is %s"
+                % (min_appimage, current_bundle))
+            return EXIT_FAILED
+        if not confirm(args.action.replace("core-", ""), desktop, args):
+            log("Aborted.")
+            return EXIT_OK
+        log("")
+        if args.action in ("core-install", "core-update", "core-repair"):
+            passed = core_install(core, None, args.dry_run)
+        elif args.action == "core-rollback":
+            passed = core_rollback(args.dry_run)
+        elif args.action == "core-hold":
+            passed = core_hold(args.dry_run)
+        else:
+            passed = core_unhold(args.dry_run)
+        if not passed:
+            err("core action failed")
+            return EXIT_FAILED
+        if args.dry_run:
+            ok("Dry run complete, nothing changed")
+            return EXIT_OK
+        ok("%s complete" % args.action.replace("core-", ""))
+        return EXIT_OK
 
     if want_gui(args):
         code = launch_gui(manifest, desktop, root)
@@ -1239,7 +2121,11 @@ def main() -> int:
         entry = chosen[0]
         if action == "add-instance":
             surface = args.surface or entry_surface(entry)
-            ok_flag = ADD_INSTANCE[desktop](entry, surface, args.dry_run)
+            if desktop == "cinnamon" and args.workspace is not None:
+                ok_flag = cinnamon_add_instance(
+                    entry["kind"], entry["uuid"], args.dry_run, workspace=args.workspace)
+            else:
+                ok_flag = ADD_INSTANCE[desktop](entry, surface, args.dry_run)
         else:
             ok_flag = REMOVE_INSTANCE[desktop](entry, args.dry_run, all_instances=args.all)
         return EXIT_OK if ok_flag else EXIT_FAILED

@@ -19,6 +19,29 @@ Do NOT use em-dashes ever. Do not use the "—" symbol anywhere. Change code or 
 - GNOME and KDE ports: `python3 dev-tools/ports-release.py list|check|test|build|bundle`
 - Publish GNOME/KDE/AppImage repos: `./dev-tools/publish-ports.sh` (parent `~/projects/cinnamon/ports/`)
 
+## Workspace panels core
+
+The Cinnamon 6.6.9 workspace panel patch series lives in
+`core/cinnamon-6.6.9/`. Apply it to a clean tag checkout with
+`./core/cinnamon-6.6.9/apply.sh <checkout>`. Build patched Debian packages
+with `./core/cinnamon-6.6.9/build-deb.sh`. The build writes
+`cinnamon/core-manifest.json` for the CurbXlets AppImage.
+
+Stage one GitHub Release with the AppImage, core packages, per-xlet
+archives, manifests, and checksums:
+
+```bash
+python3 dev-tools/ports-release.py bundle
+python3 dev-tools/release-assets.py
+```
+
+The release directory defaults to `published/curbxlets-release/v<version>`.
+Cinnamon xlet ZIPs include every shipped xlet, including ones deliberately
+not submitted to Spices.
+
+Work on this feature on the `feat/cinnamon-workspace-panels` branch. Do not
+start GNOME or KDE parity work until the Cinnamon acceptance matrix passes.
+
 ## Memory Leak Prevention
 
 - ALL signals MUST be disconnected in cleanup (`on_desklet_removed`/`on_applet_removed_from_panel`)

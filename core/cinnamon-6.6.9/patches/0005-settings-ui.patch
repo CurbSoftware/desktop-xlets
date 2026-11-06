@@ -1,0 +1,296 @@
+diff --git a/files/usr/share/cinnamon/cinnamon-settings/bin/Spices.py b/files/usr/share/cinnamon/cinnamon-settings/bin/Spices.py
+index b9e63ed..79d70f5 100644
+--- a/files/usr/share/cinnamon/cinnamon-settings/bin/Spices.py
++++ b/files/usr/share/cinnamon/cinnamon-settings/bin/Spices.py
+@@ -157,6 +157,7 @@ class Spice_Harvester(GObject.Object):
+         self.total_jobs = 0
+         self.download_total_files = 0
+         self.download_current_file = 0
++        self.selected_workspace_id = None
+         self.cache_folder = os.path.join(GLib.get_user_cache_dir(), 'cinnamon', 'spices', self.collection_type)
+ 
+         if self.themes:
+@@ -544,11 +545,35 @@ class Spice_Harvester(GObject.Object):
+         """ returns the number of instances currently enabled"""
+         enabled_count = 0
+         if not self.themes and not self.actions:
+-            enabled_list = self.settings.get_strv(self.enabled_key)
+-            for item in enabled_list:
+-                item = item.replace("!", "")
+-                if uuid in item.split(":"):
+-                    enabled_count += 1
++            workspace_ids = self._workspace_ids()
++            if workspace_ids and self.collection_type in ('applet', 'desklet'):
++                workspace_id = self.selected_workspace_id or workspace_ids[0]
++                key = "workspace-applets" if self.collection_type == "applet" else "workspace-desklets"
++                if workspace_id == workspace_ids[0]:
++                    for item in self.settings.get_strv(self.enabled_key):
++                        item = item.replace("!", "")
++                        parts = item.split(":")
++                        if self.collection_type == "applet":
++                            if len(parts) > 3 and parts[3] == uuid:
++                                enabled_count += 1
++                        else:
++                            if parts and parts[0] == uuid:
++                                enabled_count += 1
++                else:
++                    for item in self.settings.get_strv(key):
++                        parts = item.replace("!", "").split(":")
++                        if self.collection_type == "applet":
++                            if len(parts) > 4 and parts[0] == workspace_id and parts[4] == uuid:
++                                enabled_count += 1
++                        else:
++                            if len(parts) > 1 and parts[0] == workspace_id and parts[1] == uuid:
++                                enabled_count += 1
++            else:
++                enabled_list = self.settings.get_strv(self.enabled_key)
++                for item in enabled_list:
++                    item = item.replace("!", "")
++                    if uuid in item.split(":"):
++                        enabled_count += 1
+         elif self.actions:
+             disabled_list = self.settings.get_strv(self.enabled_key)
+             uuid_name = f"{uuid}.nemo_action"
+@@ -859,8 +884,42 @@ class Spice_Harvester(GObject.Object):
+     def errorMessage(self, msg, detail=None):
+         ui_thread_do(self._ui_error_message, msg, detail)
+ 
+-    def enable_extension(self, uuid, panel=1, box='right', position=0):
++    def _workspace_ids(self):
++        try:
++            return [value for value in self.settings.get_strv("workspace-ids") if value]
++        except Exception:
++            return []
++
++    def set_selected_workspace(self, workspace_id):
++        self.selected_workspace_id = workspace_id or None
++        self.emit('status-changed')
++
++    def enable_extension(self, uuid, panel=1, box='right', position=0, workspace_id=None):
+         if self.collection_type == 'applet':
++            ids = self._workspace_ids()
++            if ids and workspace_id not in (None, ids[0]):
++                if workspace_id not in ids:
++                    workspace_id = ids[0]
++                entries = self.settings.get_strv("workspace-applets")
++                applet_id = self.settings.get_int('next-applet-id')
++                self.settings.set_int('next-applet-id', applet_id + 1)
++
++                for i, entry in enumerate(entries):
++                    parts = entry.split(":")
++                    if len(parts) < 5 or parts[0] != workspace_id or parts[1] != f'panel{panel}' or parts[2] != box:
++                        continue
++                    try:
++                        order = int(parts[3])
++                    except ValueError:
++                        continue
++                    if position <= order:
++                        parts[3] = str(order + 1)
++                        entries[i] = ":".join(parts)
++
++                entries.append(f'{workspace_id}:panel{panel}:{box}:{position}:{uuid}:{applet_id}')
++                self.settings.set_strv("workspace-applets", entries)
++                return
++
+             entries = []
+             applet_id = self.settings.get_int('next-applet-id')
+             self.settings.set_int('next-applet-id', (applet_id+1))
+@@ -875,9 +934,23 @@ class Spice_Harvester(GObject.Object):
+                     entries.append(entry)
+ 
+             entries.append(f'panel{panel}:{box}:{position}:{uuid}:{applet_id}')
+-
+             self.settings.set_strv(self.enabled_key, entries)
+         elif self.collection_type == 'desklet':
++            ids = self._workspace_ids()
++            if ids and workspace_id not in (None, ids[0]):
++                if workspace_id not in ids:
++                    workspace_id = ids[0]
++                entries = self.settings.get_strv("workspace-desklets")
++                desklet_id = self.settings.get_int('next-desklet-id')
++                self.settings.set_int('next-desklet-id', (desklet_id+1))
++
++                screen = Gdk.Screen.get_default()
++                primary = screen.get_primary_monitor()
++                primary_rect = screen.get_monitor_geometry(primary)
++                entries.append(f'{workspace_id}:{uuid}:{desklet_id}:{primary_rect.x + 100}:{primary_rect.y + 100}')
++                self.settings.set_strv("workspace-desklets", entries)
++                return
++
+             desklet_id = self.settings.get_int('next-desklet-id')
+             self.settings.set_int('next-desklet-id', (desklet_id+1))
+             enabled = self.settings.get_strv(self.enabled_key)
+@@ -911,6 +984,34 @@ class Spice_Harvester(GObject.Object):
+                 self.settings.set_strv(self.enabled_key, disabled_extensions)
+             return
+ 
++        ids = self._workspace_ids()
++        if ids and self.collection_type in ('applet', 'desklet'):
++            canonical_key = "workspace-applets" if self.collection_type == "applet" else "workspace-desklets"
++
++            canonical = self.settings.get_strv(canonical_key)
++            new_canonical = []
++            for entry in canonical:
++                parts = entry.split(":")
++                if self.collection_type == 'applet':
++                    enabled_uuid = parts[4].lstrip('!') if len(parts) > 4 else ""
++                else:
++                    enabled_uuid = parts[1].lstrip('!') if len(parts) > 1 else ""
++                if enabled_uuid != uuid:
++                    new_canonical.append(entry)
++            self.settings.set_strv(canonical_key, new_canonical)
++
++            legacy = self.settings.get_strv(self.enabled_key)
++            new_legacy = []
++            for entry in legacy:
++                if self.collection_type == 'applet':
++                    enabled_uuid = entry.split(':')[3].lstrip('!')
++                else:
++                    enabled_uuid = entry.split(':')[0].lstrip('!')
++                if enabled_uuid != uuid:
++                    new_legacy.append(entry)
++            self.settings.set_strv(self.enabled_key, new_legacy)
++            return
++
+         enabled_extensions = self.settings.get_strv(self.enabled_key)
+         new_list = []
+         for enabled_extension in enabled_extensions:
+diff --git a/files/usr/share/cinnamon/cinnamon-settings/cinnamon-settings.py b/files/usr/share/cinnamon/cinnamon-settings/cinnamon-settings.py
+index 5bd304f..573ab87 100755
+--- a/files/usr/share/cinnamon/cinnamon-settings/cinnamon-settings.py
++++ b/files/usr/share/cinnamon/cinnamon-settings/cinnamon-settings.py
+@@ -787,6 +787,7 @@ SORT_TYPE can be specified by number or name as follows:
+     parser.add_argument('-t', '--tab', type=str, help='Open a specific tab in the settings module. You can specify name or index.')
+     parser.add_argument('-s', '--sort', type=str, choices=sort_options, metavar="SORT_TYPE", help="If opening an xlet module, sort the items by a specific criteria.")
+     parser.add_argument('-p', '--panel', type=str, metavar="PANEL_ID", help="If opening the panel or applets module, specify a starting panel by its id")
++    parser.add_argument('-w', '--workspace', type=str, metavar="WORKSPACE_ID", help="If opening the applets or desklets module, specify a starting workspace by its stable id")
+     args = parser.parse_args()
+ 
+     def find_module_name(name):
+@@ -809,6 +810,8 @@ SORT_TYPE can be specified by number or name as follows:
+ 
+     if args.panel is not None and args.module not in ("applets", "panel"):
+         print("Warning: --panel option is only supported when opening the applets or panel module.")
++    if args.workspace is not None and args.module not in ("applets", "desklets"):
++        print("Warning: --workspace option is only supported when opening the applets or desklets module.")
+ 
+     config.PARSED_ARGS = args
+ 
+diff --git a/files/usr/share/cinnamon/cinnamon-settings/modules/cs_applets.py b/files/usr/share/cinnamon/cinnamon-settings/modules/cs_applets.py
+index 7865795..0565d73 100644
+--- a/files/usr/share/cinnamon/cinnamon-settings/modules/cs_applets.py
++++ b/files/usr/share/cinnamon/cinnamon-settings/modules/cs_applets.py
+@@ -5,7 +5,7 @@ from ExtensionCore import ManageSpicesPage, DownloadSpicesPage
+ from SettingsWidgets import SidePage
+ from xapp.SettingsWidgets import SettingsStack
+ from Spices import Spice_Harvester
+-from gi.repository import GLib, Gtk, Gdk
++from gi.repository import GLib, Gtk, Gdk, Gio
+ import config
+ 
+ class Module:
+@@ -68,6 +68,28 @@ class ManageAppletsPage(ManageSpicesPage):
+         else:
+             self.panel_id = int(self.spices.settings.get_strv("panels-enabled")[0].split(":")[0])
+ 
++        try:
++            self.workspace_ids = [value for value in self.spices.settings.get_strv("workspace-ids") if value]
++        except Exception:
++            self.workspace_ids = []
++        requested_workspace = getattr(config.PARSED_ARGS, "workspace", None)
++        self.workspace_id = requested_workspace if requested_workspace in self.workspace_ids else (
++            self.workspace_ids[0] if self.workspace_ids else None)
++
++        self.workspace_combo = None
++        if self.workspace_ids:
++            try:
++                wm_settings = Gio.Settings.new("org.cinnamon.desktop.wm.preferences")
++                names = wm_settings.get_strv("workspace-names")
++            except Exception:
++                names = []
++            self.workspace_combo = Gtk.ComboBoxText()
++            for index, workspace_id in enumerate(self.workspace_ids):
++                name = names[index] if index < len(names) and names[index] else _("Workspace %d") % (index + 1)
++                self.workspace_combo.append(workspace_id, name)
++            self.workspace_combo.set_active_id(self.workspace_id)
++            self.workspace_combo.connect("changed", self.on_workspace_changed)
++
+         self.panel_select_buttons = Gtk.Box()
+         self.panel_select_buttons.get_style_context().add_class("linked")
+         self.previous_button = Gtk.Button(label=_("Previous Panel"))
+@@ -89,6 +111,17 @@ class ManageAppletsPage(ManageSpicesPage):
+         self.panels_changed()
+ 
+         self.top_box.pack_start(self.panel_select_buttons, False, False, 0)
++        if self.workspace_combo is not None:
++            workspace_label = Gtk.Label(label=_("Workspace"))
++            self.top_box.pack_start(workspace_label, False, False, 0)
++            self.top_box.pack_start(self.workspace_combo, False, False, 0)
++            self.spices.set_selected_workspace(self.workspace_id)
++
++    def on_workspace_changed(self, combo):
++        workspace_id = combo.get_active_id()
++        if workspace_id:
++            self.workspace_id = workspace_id
++            self.spices.set_selected_workspace(workspace_id)
+ 
+     def previous_panel(self, *args):
+         self.spices.send_proxy_signal('highlightPanel', '(ib)', self.panel_id, False)
+@@ -152,4 +185,4 @@ class ManageAppletsPage(ManageSpicesPage):
+             self.spices.send_proxy_signal('highlightPanel', '(ib)', self.panel_id, True)
+ 
+     def enable(self, uuid):
+-        self.spices.enable_extension(uuid, panel=self.panel_id)
++        self.spices.enable_extension(uuid, panel=self.panel_id, workspace_id=self.workspace_id)
+diff --git a/files/usr/share/cinnamon/cinnamon-settings/modules/cs_desklets.py b/files/usr/share/cinnamon/cinnamon-settings/modules/cs_desklets.py
+index 713d948..52577f9 100644
+--- a/files/usr/share/cinnamon/cinnamon-settings/modules/cs_desklets.py
++++ b/files/usr/share/cinnamon/cinnamon-settings/modules/cs_desklets.py
+@@ -4,7 +4,8 @@ from ExtensionCore import ManageSpicesPage, DownloadSpicesPage
+ from Spices import Spice_Harvester
+ from SettingsWidgets import SidePage
+ from xapp.GSettingsWidgets import *
+-from gi.repository import GLib, Gtk
++from gi.repository import GLib, Gtk, Gio
++import config
+ 
+ class Module:
+     comment = _("Manage your Cinnamon desklets")
+@@ -83,3 +84,37 @@ class ManageDeskletsPage(ManageSpicesPage):
+ 
+     def __init__(self, parent, spices, window):
+         super(ManageDeskletsPage, self).__init__(parent, self.collection_type, spices, window)
++
++        try:
++            self.workspace_ids = [value for value in self.spices.settings.get_strv("workspace-ids") if value]
++        except Exception:
++            self.workspace_ids = []
++        requested_workspace = getattr(config.PARSED_ARGS, "workspace", None)
++        self.workspace_id = requested_workspace if requested_workspace in self.workspace_ids else (
++            self.workspace_ids[0] if self.workspace_ids else None)
++
++        if self.workspace_ids:
++            try:
++                wm_settings = Gio.Settings.new("org.cinnamon.desktop.wm.preferences")
++                names = wm_settings.get_strv("workspace-names")
++            except Exception:
++                names = []
++            self.workspace_combo = Gtk.ComboBoxText()
++            for index, workspace_id in enumerate(self.workspace_ids):
++                name = names[index] if index < len(names) and names[index] else _("Workspace %d") % (index + 1)
++                self.workspace_combo.append(workspace_id, name)
++            self.workspace_combo.set_active_id(self.workspace_id)
++            self.workspace_combo.connect("changed", self.on_workspace_changed)
++            label = Gtk.Label(label=_("Workspace"))
++            self.top_box.pack_start(label, False, False, 0)
++            self.top_box.pack_start(self.workspace_combo, False, False, 0)
++            self.spices.set_selected_workspace(self.workspace_id)
++
++    def on_workspace_changed(self, combo):
++        workspace_id = combo.get_active_id()
++        if workspace_id:
++            self.workspace_id = workspace_id
++            self.spices.set_selected_workspace(workspace_id)
++
++    def enable(self, uuid):
++        self.spices.enable_extension(uuid, workspace_id=self.workspace_id)

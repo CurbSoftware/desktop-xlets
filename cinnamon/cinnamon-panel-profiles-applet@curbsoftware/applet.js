@@ -57,6 +57,7 @@ function _loadLib() {
             Fingerprint: require("./lib/fingerprint"),
             AppletConfigStore: require("./lib/appletConfigStore"),
             ProfileStore: require("./lib/profileStore"),
+            WorkspaceProfiles: require("./lib/workspaceProfiles"),
             MonitorTopology: require("./lib/monitorTopology"),
             ApplyController: require("./lib/applyController"),
             Dialogs: require("./dialogs")
@@ -195,6 +196,7 @@ PanelProfilesApplet.prototype = {
              * itself right below (its own setDependencies does it), which
              * is the one place that owns both handles. */
             M.ProfileStore.setDependencies({ logger: M.Logger });
+            M.WorkspaceProfiles.setDependencies({ logger: M.Logger });
             M.MonitorTopology.setDependencies({
                 layoutProvider: this._makeLayoutProvider(),
                 logger: M.Logger,
@@ -562,6 +564,8 @@ PanelProfilesApplet.prototype = {
                     () => M.ApplyController.beginRollback());
                 this._addActionMenuItem(_("Configure…"), true,
                     () => this._openSettings());
+                this._addActionMenuItem(_("Workspace profiles…"), true,
+                    () => this._openSettings());
                 this._addActionMenuItem(_("Restart Cinnamon"), true,
                     () => Main.restartCinnamon(true));
                 return;
@@ -571,8 +575,8 @@ PanelProfilesApplet.prototype = {
             this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
             /* Actions, gated by the operation lock where they touch the
-             * profile world; Configure and Restart are read-only/orthogonal
-             * and stay live. */
+             * profile world; Configure, Workspace profiles and Restart are
+             * read-only/orthogonal and stay live. */
             if (busy)
                 this._addDimMenuItem(this._busyLabel(controllerState));
 
@@ -588,6 +592,8 @@ PanelProfilesApplet.prototype = {
                 !busy && !!M.ProfileStore.readRollback(),
                 () => M.ApplyController.beginRollback());
             this._addActionMenuItem(_("Configure…"), true,
+                () => this._openSettings());
+            this._addActionMenuItem(_("Workspace profiles…"), true,
                 () => this._openSettings());
             this._addActionMenuItem(_("Restart Cinnamon"), true,
                 () => Main.restartCinnamon(true));

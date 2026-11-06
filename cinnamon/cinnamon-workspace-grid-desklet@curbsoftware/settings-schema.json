@@ -61,6 +61,22 @@
     "default": true,
     "description": "Allow adding, removing and renaming workspaces"
   },
+  "enable-workspace-dragging": {
+    "type": "checkbox",
+    "default": true,
+    "description": "Allow dragging workspace cards to reorder them",
+    "dependency": "enable-workspace-editing"
+  },
+  "drag-hold-delay": {
+    "type": "spinbutton",
+    "default": 350,
+    "min": 150,
+    "max": 1000,
+    "step": 50,
+    "units": "milliseconds",
+    "description": "Hold before the drag handle appears",
+    "dependency": "enable-workspace-dragging"
+  },
   "show-add-tile": {
     "type": "checkbox",
     "default": true,

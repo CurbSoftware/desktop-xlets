@@ -131,9 +131,9 @@ class CinnamonEntries(unittest.TestCase):
         self.assertEqual(entry, "clock@x:2:140:100")
 
     def test_next_applet_uses_max_position(self):
-        current = ["other@x:1:3", "clock@x:1:4"]
+        current = ["panel1:right:3:other@x:3", "panel1:right:4:clock@x:4"]
         entry = BI.cinnamon_next_applet_entry("clock@x", current)
-        self.assertEqual(entry, "clock@x:1:5")
+        self.assertEqual(entry, "panel1:right:5:clock@x:5")
 
     def test_remove_last_matching_instance(self):
         current = ["a@x:1:1", "b@x:1:2", "a@x:1:3"]
@@ -167,7 +167,7 @@ class KdeScripts(unittest.TestCase):
 
 class ManifestBuilder(unittest.TestCase):
     def test_bundle_version_file(self):
-        self.assertEqual(PR.bundle_version(), "1.1.0")
+        self.assertEqual(PR.bundle_version(), "2.0.0")
 
     def test_port_repo_names(self):
         gnome = {"desktop": "gnome", "uuid": "gnome-world-clock@curbsoftware", "source": "gnome-world-clock@curbsoftware"}
@@ -179,7 +179,7 @@ class ManifestBuilder(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             path = PR.build_manifest(Path(temporary))
             payload = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual(payload["bundle"]["version"], "1.1.0")
+        self.assertEqual(payload["bundle"]["version"], "2.0.0")
         clocks = [item for item in payload["desktops"]["cinnamon"] if item["alias"] == "world-clock"]
         names = [item for item in payload["desktops"]["gnome"] if item["alias"] == "workspace-names"]
         self.assertEqual(clocks[0]["surface"], "desktop")

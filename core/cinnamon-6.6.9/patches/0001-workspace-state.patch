@@ -1,0 +1,334 @@
+diff --git a/js/ui/workspaceState.js b/js/ui/workspaceState.js
+new file mode 100644
+index 0000000..b50168c
+--- /dev/null
++++ b/js/ui/workspaceState.js
+@@ -0,0 +1,212 @@
++// -*- mode: js; js-indent-level: 4; indent-tabs-mode: nil -*-
++/**
++ * FILE:workspaceState.js
++ *
++ * Pure workspace identity and workspace-scoped xlet entry helpers.
++ *
++ * The core patch stores stable workspace IDs separately from workspace names.
++ * Applet and desklet entries carry the workspace ID so the same panel geometry
++ * can host a different set of xlets per workspace.
++ *
++ * This file has no St, Clutter, Main, or settings dependencies. The managers
++ * inject the settings provider and ID generator, which keeps the parsing and
++ * migration logic testable outside a live Cinnamon session.
++ */
++
++var GLib = imports.gi.GLib;
++
++var WORKSPACE_IDS_KEY = "workspace-ids";
++var WORKSPACE_APPLETS_KEY = "workspace-applets";
++var WORKSPACE_DESKLETS_KEY = "workspace-desklets";
++var WORKSPACE_GLOBAL_VISIBILITY_KEY = "workspace-global-visibility";
++var ACTIVE_WORKSPACE_ID_KEY = "active-workspace-id";
++var WORKSPACE_PANELS_VERSION_KEY = "workspace-panels-version";
++
++var WORKSPACE_ID_PREFIX = "ws-";
++
++function makeWorkspaceId() {
++    let raw = GLib.uuid_string_random().replace(/-/g, "");
++    return WORKSPACE_ID_PREFIX + raw.substring(0, 12);
++}
++
++function isWorkspaceId(value) {
++    return typeof value === "string" &&
++        /^ws-[a-z0-9]+$/i.test(value);
++}
++
++function normalizeWorkspaceIds(ids, count, generator) {
++    let total = parseInt(count, 10);
++    if (!Number.isFinite(total) || total < 0)
++        total = 0;
++    let makeId = typeof generator === "function" ? generator : makeWorkspaceId;
++    let out = [];
++    let seen = Object.create(null);
++
++    for (let i = 0; i < total; i++) {
++        let candidate = Array.isArray(ids) && isWorkspaceId(ids[i])
++            ? ids[i] : "";
++        if (!candidate || seen[candidate])
++            candidate = makeId();
++        while (seen[candidate])
++            candidate = makeId();
++        seen[candidate] = true;
++        out.push(candidate);
++    }
++    return out;
++}
++
++function reorderIdsByObjects(previousIds, previousObjects, currentObjects, generator) {
++    let makeId = typeof generator === "function" ? generator : makeWorkspaceId;
++    let used = Object.create(null);
++    let out = [];
++
++    for (let i = 0; i < currentObjects.length; i++) {
++        let object = currentObjects[i];
++        let index = Array.isArray(previousObjects)
++            ? previousObjects.indexOf(object) : -1;
++        let candidate = index >= 0 && previousIds[index]
++            ? previousIds[index] : "";
++        if (!candidate || used[candidate])
++            candidate = makeId();
++        while (used[candidate])
++            candidate = makeId();
++        used[candidate] = true;
++        out.push(candidate);
++    }
++    return out;
++}
++
++function reorderNames(names, from, to, count) {
++    let total = parseInt(count, 10);
++    if (!Number.isFinite(total) || total < 0)
++        total = 0;
++
++    let out = [];
++    for (let i = 0; i < total; i++)
++        out.push(Array.isArray(names) && typeof names[i] === "string" ? names[i] : "");
++
++    let source = parseInt(from, 10);
++    let target = parseInt(to, 10);
++    if (!Number.isInteger(source) || !Number.isInteger(target) ||
++        source < 0 || target < 0 || source >= total || target >= total ||
++        source === target)
++        return out;
++
++    let moved = out.splice(source, 1)[0];
++    out.splice(target, 0, moved);
++    while (out.length > 0 && out[out.length - 1] === "")
++        out.pop();
++    return out;
++}
++
++function parsePanelId(value) {
++    if (typeof value !== "string" || value.indexOf("panel") !== 0)
++        return -1;
++    let id = parseInt(value.substring(5), 10);
++    return Number.isInteger(id) && id >= 0 ? id : -1;
++}
++
++function parseAppletEntry(entry, fallbackWorkspaceId) {
++    if (typeof entry !== "string" || !entry)
++        return null;
++    let parts = entry.split(":");
++    let workspaceId = fallbackWorkspaceId;
++    let offset = 0;
++
++    if (parts.length > 0 && parts[0].indexOf("panel") !== 0) {
++        workspaceId = parts[0];
++        offset = 1;
++    }
++    if (!isWorkspaceId(workspaceId) || parts.length < offset + 5)
++        return null;
++
++    let panelId = parsePanelId(parts[offset]);
++    if (panelId < 0)
++        return null;
++    let order = parseInt(parts[offset + 2], 10);
++    if (!Number.isFinite(order))
++        order = 0;
++
++    return {
++        workspaceId: workspaceId,
++        panelId: panelId,
++        locationLabel: parts[offset + 1],
++        order: order,
++        uuid: parts[offset + 3],
++        appletId: parts[offset + 4],
++        overrides: parts.length > offset + 5 && parts[offset + 5]
++            ? parts[offset + 5].split(",") : []
++    };
++}
++
++function serializeAppletEntry(definition, legacy) {
++    let entry = [
++        "panel" + definition.panelId,
++        definition.locationLabel,
++        String(definition.order),
++        definition.uuid,
++        String(definition.appletId)
++    ];
++    if (definition.overrides && definition.overrides.length)
++        entry.push(definition.overrides.join(","));
++    let text = entry.join(":");
++    return legacy ? text : definition.workspaceId + ":" + text;
++}
++
++function parseDeskletEntry(entry, fallbackWorkspaceId) {
++    if (typeof entry !== "string" || !entry)
++        return null;
++    let parts = entry.split(":");
++    let workspaceId = fallbackWorkspaceId;
++    let offset = 0;
++
++    if (parts.length > 0 && parts[0].indexOf("@") === -1) {
++        workspaceId = parts[0];
++        offset = 1;
++    }
++    if (!isWorkspaceId(workspaceId) || parts.length < offset + 4)
++        return null;
++
++    let x = parseInt(parts[offset + 2], 10);
++    let y = parseInt(parts[offset + 3], 10);
++    if (!Number.isFinite(x) || !Number.isFinite(y))
++        return null;
++
++    return {
++        workspaceId: workspaceId,
++        uuid: parts[offset],
++        deskletId: parts[offset + 1],
++        x: x,
++        y: y
++    };
++}
++
++function serializeDeskletEntry(definition, legacy) {
++    let text = [
++        definition.uuid,
++        String(definition.deskletId),
++        String(Math.round(definition.x)),
++        String(Math.round(definition.y))
++    ].join(":");
++    return legacy ? text : definition.workspaceId + ":" + text;
++}
++
++function replaceWorkspaceEntries(entries, workspaceId, replacement, parser, fallbackWorkspaceId) {
++    let kept = [];
++    for (let i = 0; i < (entries || []).length; i++) {
++        let parsed = parser(entries[i], fallbackWorkspaceId);
++        if (!parsed || parsed.workspaceId !== workspaceId)
++            kept.push(entries[i]);
++    }
++    return kept.concat(replacement || []);
++}
++
++function entriesForWorkspace(entries, workspaceId, parser, fallbackWorkspaceId) {
++    let out = [];
++    for (let i = 0; i < (entries || []).length; i++) {
++        let parsed = parser(entries[i], fallbackWorkspaceId);
++        if (parsed && parsed.workspaceId === workspaceId)
++            out.push(parsed);
++    }
++    return out;
++}
+diff --git a/tests/unit/workspace-state.js b/tests/unit/workspace-state.js
+new file mode 100644
+index 0000000..94f0c24
+--- /dev/null
++++ b/tests/unit/workspace-state.js
+@@ -0,0 +1,110 @@
++#!/usr/bin/env gjs
++/* Headless tests for js/ui/workspaceState.js. */
++
++const GLib = imports.gi.GLib;
++const System = imports.system;
++
++const sourceRoot = GLib.path_get_dirname(
++    GLib.path_get_dirname(GLib.path_get_dirname(
++        GLib.canonicalize_filename(System.programInvocationName, null))));
++imports.searchPath.unshift(sourceRoot + "/js/ui");
++const W = imports.workspaceState;
++
++let passed = 0;
++let failures = [];
++
++function check(label, condition, detail) {
++    if (condition) {
++        passed++;
++        print("  PASS " + label);
++    } else {
++        failures.push(label + (detail ? " -- " + detail : ""));
++        print("  FAIL " + label + (detail ? " -- " + detail : ""));
++    }
++}
++
++function eq(label, actual, expected) {
++    let a = JSON.stringify(actual);
++    let e = JSON.stringify(expected);
++    check(label, a === e, a === e ? null : "got " + a + ", want " + e);
++}
++
++function suite(name) {
++    print("\n" + name);
++}
++
++suite("workspace IDs");
++let ids = W.normalizeWorkspaceIds(["ws-a", "ws-b"], 4, (() => {
++    let n = 0;
++    return () => "ws-gen" + (++n);
++})());
++eq("pads missing IDs", ids, ["ws-a", "ws-b", "ws-gen1", "ws-gen2"]);
++eq("drops duplicate IDs", W.normalizeWorkspaceIds(["ws-a", "ws-a"], 2,
++    (() => { let n = 0; return () => "ws-new" + (++n); })()),
++    ["ws-a", "ws-new1"]);
++eq("truncates extra IDs", W.normalizeWorkspaceIds(["ws-a", "ws-b", "ws-c"], 2), ["ws-a", "ws-b"]);
++
++let objects = [{ id: "a" }, { id: "b" }, { id: "c" }];
++eq("IDs follow workspace objects", W.reorderIdsByObjects(
++    ["ws-a", "ws-b", "ws-c"], objects, [objects[2], objects[0], objects[1]],
++    () => "ws-new"), ["ws-c", "ws-a", "ws-b"]);
++
++suite("workspace names");
++eq("moves forward", W.reorderNames(["A", "B", "C"], 0, 2, 3), ["B", "C", "A"]);
++eq("moves backward", W.reorderNames(["A", "B", "C"], 2, 0, 3), ["C", "A", "B"]);
++eq("default names stay implicit", W.reorderNames([], 1, 0, 3), []);
++eq("trailing defaults trim", W.reorderNames(["A", "", "C"], 2, 0, 3), ["C", "A"]);
++
++suite("applet entries");
++let legacy = W.parseAppletEntry("panel1:right:4:systray@cinnamon.org:9", "ws-first");
++eq("legacy workspace fallback", legacy.workspaceId, "ws-first");
++eq("legacy panel", legacy.panelId, 1);
++eq("legacy zone", legacy.locationLabel, "right");
++eq("legacy order", legacy.order, 4);
++eq("legacy uuid", legacy.uuid, "systray@cinnamon.org");
++eq("legacy id", legacy.appletId, "9");
++eq("legacy serializes back", W.serializeAppletEntry(legacy, true),
++    "panel1:right:4:systray@cinnamon.org:9");
++
++let canonical = W.parseAppletEntry("ws-second:panel2:left:0:menu@cinnamon.org:12:orient", "ws-first");
++eq("canonical workspace", canonical.workspaceId, "ws-second");
++eq("canonical panel", canonical.panelId, 2);
++eq("canonical overrides", canonical.overrides, ["orient"]);
++eq("canonical serializes", W.serializeAppletEntry(canonical, false),
++    "ws-second:panel2:left:0:menu@cinnamon.org:12:orient");
++eq("rejects malformed entries", W.parseAppletEntry("nope", "ws-first"), null);
++
++suite("desklet entries");
++let dlegacy = W.parseDeskletEntry("clock@curbsoftware:3:100:200", "ws-first");
++eq("legacy desklet workspace", dlegacy.workspaceId, "ws-first");
++eq("legacy desklet id", dlegacy.deskletId, "3");
++eq("legacy desklet position", [dlegacy.x, dlegacy.y], [100, 200]);
++let dcanonical = W.parseDeskletEntry("ws-second:clock@curbsoftware:4:-50:80", "ws-first");
++eq("canonical desklet workspace", dcanonical.workspaceId, "ws-second");
++eq("canonical desklet position", [dcanonical.x, dcanonical.y], [-50, 80]);
++eq("desklet serializes back", W.serializeDeskletEntry(dcanonical, false),
++    "ws-second:clock@curbsoftware:4:-50:80");
++
++suite("workspace replacement");
++let entries = [
++    "ws-a:panel1:left:0:menu@cinnamon.org:1",
++    "ws-b:panel1:left:0:menu@cinnamon.org:2",
++    "ws-a:panel1:right:0:calendar@cinnamon.org:3"
++];
++let replaced = W.replaceWorkspaceEntries(entries, "ws-a", [
++    "ws-a:panel1:center:0:menu@cinnamon.org:4"
++], W.parseAppletEntry, "ws-a");
++eq("replaces only one workspace", replaced, [
++    "ws-b:panel1:left:0:menu@cinnamon.org:2",
++    "ws-a:panel1:center:0:menu@cinnamon.org:4"
++]);
++
++print("\n" + "=".repeat(60));
++if (failures.length === 0) {
++    print("All " + passed + " assertions passed.");
++    System.exit(0);
++} else {
++    print(passed + " passed, " + failures.length + " FAILED:");
++    failures.forEach(f => print("  - " + f));
++    System.exit(1);
++}

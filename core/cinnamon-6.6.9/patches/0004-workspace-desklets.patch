@@ -1,0 +1,258 @@
+diff --git a/js/ui/deskletManager.js b/js/ui/deskletManager.js
+index f376335..d087bfa 100644
+--- a/js/ui/deskletManager.js
++++ b/js/ui/deskletManager.js
+@@ -13,6 +13,7 @@ const Extension = imports.ui.extension;
+ const Main = imports.ui.main;
+ const {getModuleByIndex} = imports.misc.fileUtils;
+ const {queryCollection} = imports.misc.util;
++const WorkspaceState = imports.ui.workspaceState;
+ 
+ // Maps uuid -> importer object (desklet directory tree)
+ var desklets;
+@@ -33,6 +34,7 @@ var mouseTrackTimoutId = 0;
+ var promises = [];
+ 
+ var deskletChangeKey = 0;
++var workspaceDeskletChangeKey = 0;
+ const ENABLED_DESKLETS_KEY = 'enabled-desklets';
+ const DESKLET_SNAP_KEY = 'desklet-snap';
+ const DESKLET_SNAP_INTERVAL_KEY = 'desklet-snap-interval';
+@@ -40,6 +42,80 @@ const KEYBINDING_SCHEMA = 'org.cinnamon.desktop.keybindings';
+ const SHOW_DESKLETS_KEY = 'show-desklets';
+ const LOCK_DESKLETS_KEY = "lock-desklets";
+ 
++function _firstWorkspaceId() {
++    return Main.getWorkspaceId ? Main.getWorkspaceId(0) : "";
++}
++
++function _activeWorkspaceId() {
++    return Main.getActiveWorkspaceId ? Main.getActiveWorkspaceId() : _firstWorkspaceId();
++}
++
++function _readWorkspaceDeskletEntries() {
++    let first = _firstWorkspaceId();
++    let legacy = global.settings.get_strv(ENABLED_DESKLETS_KEY)
++        .map(entry => first + ":" + entry);
++    let canonical = global.settings.get_strv(WorkspaceState.WORKSPACE_DESKLETS_KEY);
++    let other = [];
++    for (let i = 0; i < canonical.length; i++) {
++        let parsed = WorkspaceState.parseDeskletEntry(canonical[i], first);
++        if (parsed && parsed.workspaceId !== first)
++            other.push(canonical[i]);
++    }
++    if (legacy.length === 0) {
++        for (let i = 0; i < canonical.length; i++) {
++            let parsed = WorkspaceState.parseDeskletEntry(canonical[i], first);
++            if (parsed && parsed.workspaceId === first)
++                legacy.push(WorkspaceState.serializeDeskletEntry(parsed, false));
++        }
++    }
++    return legacy.concat(other);
++}
++
++function _writeWorkspaceDeskletEntries(entries) {
++    let first = _firstWorkspaceId();
++    let legacy = [];
++    let other = [];
++    for (let i = 0; i < entries.length; i++) {
++        let parsed = WorkspaceState.parseDeskletEntry(entries[i], first);
++        if (!parsed)
++            continue;
++        if (parsed.workspaceId === first)
++            legacy.push(WorkspaceState.serializeDeskletEntry(parsed, true));
++        else
++            other.push(WorkspaceState.serializeDeskletEntry(parsed, false));
++    }
++    global.settings.set_strv(ENABLED_DESKLETS_KEY, legacy);
++    global.settings.set_strv(WorkspaceState.WORKSPACE_DESKLETS_KEY, other);
++}
++
++function _deskletDefinitionByIdentity(workspaceId, uuid, deskletId) {
++    return definitions.find(definition =>
++        definition.workspaceId === workspaceId &&
++        definition.uuid === uuid &&
++        String(definition.desklet_id) === String(deskletId));
++}
++
++function setActiveWorkspace(workspaceId) {
++    for (let i = 0; i < definitions.length; i++) {
++        let definition = definitions[i];
++        if (!definition.desklet)
++            continue;
++        try {
++            if (definition.workspaceId === workspaceId) {
++                definition.desklet.actor.show();
++                definition.desklet.actor.reactive = true;
++            } else {
++                definition.desklet.actor.hide();
++                definition.desklet.actor.reactive = false;
++            }
++        } catch (e) {
++            global.logError("Failed to update desklet workspace visibility: " + e);
++        }
++    }
++    mouseTrackEnabled = -1;
++    checkMouseTracking();
++}
++
+ function initEnabledDesklets() {
+     for (let i = 0; i < definitions.length; i++) {
+         promises.push(Extension.loadExtension(definitions[i].uuid, Extension.Type.DESKLET))
+@@ -75,6 +151,8 @@ function init() {
+ 
+     return initEnabledDesklets().then(function() {
+         deskletChangeKey = global.settings.connect('changed::' + ENABLED_DESKLETS_KEY, _onEnabledDeskletsChanged);
++        workspaceDeskletChangeKey = global.settings.connect('changed::' + WorkspaceState.WORKSPACE_DESKLETS_KEY,
++            _onEnabledDeskletsChanged);
+         global.settings.connect('changed::' + DESKLET_SNAP_KEY, _onDeskletSnapChanged);
+         global.settings.connect('changed::' + DESKLET_SNAP_INTERVAL_KEY, _onDeskletSnapChanged);
+ 
+@@ -117,7 +195,7 @@ function checkMouseTracking() {
+             if (!definitions[i].desklet) {
+                 continue;
+             }
+-            if (enable) {
++            if (enable && definitions[i].workspaceId === _activeWorkspaceId()) {
+                 definitions[i].desklet._trackMouse();
+             } else {
+                 definitions[i].desklet._untrackMouse();
+@@ -135,13 +213,16 @@ function checkMouseTracking() {
+  * Disable and remove the desklet @uuid:@desklet_id
+  */
+ function removeDesklet(uuid, desklet_id){
+-    let list = global.settings.get_strv(ENABLED_DESKLETS_KEY);
+-    for (let i = 0; i < list.length; i++){
+-        let definition = list[i];
+-        let elements = definition.split(":");
+-        if (uuid == elements[0] && desklet_id == elements[1]) list.splice(i, 1);
++    let first = _firstWorkspaceId();
++    let entries = _readWorkspaceDeskletEntries();
++    let kept = [];
++    for (let i = 0; i < entries.length; i++) {
++        let parsed = WorkspaceState.parseDeskletEntry(entries[i], first);
++        if (!parsed || parsed.uuid !== uuid ||
++            String(parsed.deskletId) !== String(desklet_id))
++            kept.push(entries[i]);
+     }
+-    global.settings.set_strv(ENABLED_DESKLETS_KEY, list);
++    _writeWorkspaceDeskletEntries(kept);
+ }
+ 
+ /**
+@@ -155,11 +236,11 @@ function removeDesklet(uuid, desklet_id){
+  */
+ function getDefinitions() {
+     let _definitions = [];
+-    rawDefinitions = global.settings.get_strv(ENABLED_DESKLETS_KEY);
++    rawDefinitions = _readWorkspaceDeskletEntries();
++    let firstWorkspaceId = _firstWorkspaceId();
+ 
+-    // Parse all definitions
+     for (let i=0; i < rawDefinitions.length; i++) {
+-        let deskletDefinition = createDeskletDefinition(rawDefinitions[i]);
++        let deskletDefinition = createDeskletDefinition(rawDefinitions[i], firstWorkspaceId);
+         if (deskletDefinition) {
+             _definitions.push(deskletDefinition);
+         }
+@@ -310,6 +391,11 @@ function _loadDesklet(extension, deskletDefinition) {
+ 
+         if (!Main.deskletContainer.contains(desklet.actor)) Main.deskletContainer.addDesklet(desklet.actor);
+         desklet.actor.set_position(deskletDefinition.x, deskletDefinition.y);
++        desklet.workspaceId = deskletDefinition.workspaceId;
++        if (deskletDefinition.workspaceId !== _activeWorkspaceId()) {
++            desklet.actor.hide();
++            desklet.actor.reactive = false;
++        }
+ 
+         desklet.on_desklet_added_to_desktop_internal(deskletsLoaded && !deskletsDragging);
+ 
+@@ -348,17 +434,18 @@ function _createDesklets(extension, deskletDefinition) {
+     return desklet;
+ }
+ 
+-function createDeskletDefinition(definition) {
+-    let elements = definition.split(":");
+-    if (elements.length !== 4) {
++function createDeskletDefinition(definition, fallbackWorkspaceId) {
++    let parsed = WorkspaceState.parseDeskletEntry(definition, fallbackWorkspaceId);
++    if (!parsed) {
+         global.logError("Bad desklet definition: " + definition);
+         return null;
+     }
+     let deskletDefinition = {
+-        uuid: elements[0],
+-        desklet_id: elements[1],
+-        x: elements[2],
+-        y: elements[3]
++        workspaceId: parsed.workspaceId,
++        uuid: parsed.uuid,
++        desklet_id: parsed.deskletId,
++        x: parsed.x,
++        y: parsed.y
+     };
+ 
+     let existingDefinition = getDeskletDefinition(deskletDefinition);
+@@ -373,7 +460,8 @@ function createDeskletDefinition(definition) {
+ }
+ 
+ function _deskletDefinitionsEqual(a, b) {
+-    return (a && b && (a.uuid === b.uuid && a.x === b.x && a.y === b.y));
++    return (a && b && (a.workspaceId === b.workspaceId &&
++        a.uuid === b.uuid && a.x === b.x && a.y === b.y));
+ }
+ 
+ function get_object_for_instance (deskletId) {
+@@ -555,28 +643,35 @@ DeskletContainer.prototype = {
+         checkMouseTracking();
+ 
+         // Update GSettings
+-        let enabledDesklets = global.settings.get_strv(ENABLED_DESKLETS_KEY);
++        let first = _firstWorkspaceId();
++        let workspaceId = source.workspaceId || _activeWorkspaceId();
++        let enabledDesklets = _readWorkspaceDeskletEntries();
+         for (let i = 0; i < enabledDesklets.length; i++){
+-            let definition = enabledDesklets[i];
+-            if (definition.indexOf(source._uuid + ":" + source.instance_id) == 0){
+-                let elements = definition.split(":");
+-                elements[2] = actor.get_x();
+-                elements[3] = actor.get_y();
+-                if (global.settings.get_boolean(DESKLET_SNAP_KEY)){
+-                    elements[2] = this._dragPlaceholder.x
+-                    elements[3] = this._dragPlaceholder.y;
+-                    actor.set_x(this._dragPlaceholder.x);
+-                    actor.set_y(this._dragPlaceholder.y);
+-                }
+-                definition = elements.join(":");
+-                enabledDesklets[i] = definition;
++            let parsed = WorkspaceState.parseDeskletEntry(enabledDesklets[i], first);
++            if (!parsed || parsed.workspaceId !== workspaceId ||
++                parsed.uuid !== source._uuid ||
++                String(parsed.deskletId) !== String(source.instance_id))
++                continue;
++            parsed.x = actor.get_x();
++            parsed.y = actor.get_y();
++            if (global.settings.get_boolean(DESKLET_SNAP_KEY)){
++                parsed.x = this._dragPlaceholder.x;
++                parsed.y = this._dragPlaceholder.y;
++                actor.set_x(this._dragPlaceholder.x);
++                actor.set_y(this._dragPlaceholder.y);
+             }
++            enabledDesklets[i] = WorkspaceState.serializeDeskletEntry(parsed, false);
+         }
+ 
+-        // We already moved this desklet, so skipping _onEnabledDeskletsChanged
+-        global.settings.disconnect(deskletChangeKey);
+-        global.settings.set_strv(ENABLED_DESKLETS_KEY, enabledDesklets);
++        // We already moved this desklet, so skip _onEnabledDeskletsChanged.
++        if (deskletChangeKey)
++            global.settings.disconnect(deskletChangeKey);
++        if (workspaceDeskletChangeKey)
++            global.settings.disconnect(workspaceDeskletChangeKey);
++        _writeWorkspaceDeskletEntries(enabledDesklets);
+         deskletChangeKey = global.settings.connect('changed::' + ENABLED_DESKLETS_KEY, _onEnabledDeskletsChanged);
++        workspaceDeskletChangeKey = global.settings.connect('changed::' + WorkspaceState.WORKSPACE_DESKLETS_KEY,
++            _onEnabledDeskletsChanged);
+ 
+         this._dragPlaceholder.hide();
+         this.last_x = -1;

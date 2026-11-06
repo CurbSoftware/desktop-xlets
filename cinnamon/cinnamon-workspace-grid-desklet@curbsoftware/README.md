@@ -19,11 +19,12 @@ The settings window:
 ## Features
 
 - One clickable tile per workspace
+- Click and hold a tile to reveal its drag handle and reorder workspaces
 - Name tiles or graphical desktop previews with every connected monitor
 - Live unobscured window, focus, monitor, workspace, and name updates
 - Auto or fixed-column layout
 - Fixed layouts expand rows so no workspace is hidden
-- Optional add tile and per-workspace rename or remove menu
+- Optional add tile and per-workspace rename, move, or remove menu
 - Filtered, throttled row or cell scroll switching
 - Keyboard focus, tooltips, and accessible names
 
@@ -35,6 +36,7 @@ Right-click the desklet and choose Configure.
 - Names or desktop previews
 - Optional numeric name prefix
 - Workspace editing controls
+- Drag reorder toggle and hold delay
 - Scroll wheel behavior
 - Tile spacing and desklet size
 

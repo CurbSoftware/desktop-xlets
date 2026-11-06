@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.5.0 - 2026-11-06
+
+- Workspace profiles for the patched Cinnamon 6.6.9 core. Each workspace
+  keeps its own applet and desklet set on the shared panel geometry.
+- Capture the current applets or desklets of one workspace as a profile,
+  apply a saved profile to another workspace, or clear a workspace.
+- Workspace profile data lives under
+  `~/.config/cinnamon-panel-profiles/workspace-profiles/` and preserves
+  every other workspace when a profile is applied.
+- The settings window shows the live workspace list with applet counts,
+  desklet counts, and assigned profile names. Without the patched core the
+  widget explains that workspace profile support is not installed.
+
 ## v1.3.0 - 2026-08-25
 
 - Profiles now always restore panels and applets, with an optional Include

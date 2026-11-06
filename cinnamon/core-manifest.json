@@ -1,0 +1,25 @@
+{
+  "cinnamon": {
+    "6.6.9": {
+      "marker": "1.0.0",
+      "minAppImage": "2.0.0",
+      "packages": [
+        {
+          "file": "cinnamon-common_6.6.9+zena+curb1_all.deb",
+          "name": "cinnamon-common",
+          "sha256": "e0ff7b8fb742536fe8adb00ec3375932e3da1978f2b1adb92f0865cefc62d0a7",
+          "url": "https://github.com/CurbSoftware/desktop-xlets/releases/download/v2.0.0/cinnamon-common_6.6.9+zena+curb1_all.deb"
+        },
+        {
+          "file": "cinnamon_6.6.9+zena+curb1_amd64.deb",
+          "name": "cinnamon",
+          "sha256": "f59b123576c737574905777d45e1e9ebc2d32f59672c545fa7057c3ca19531cf",
+          "url": "https://github.com/CurbSoftware/desktop-xlets/releases/download/v2.0.0/cinnamon_6.6.9+zena+curb1_amd64.deb"
+        }
+      ],
+      "releaseBaseUrl": "https://github.com/CurbSoftware/desktop-xlets/releases/download/v2.0.0",
+      "version": "6.6.9+zena+curb1"
+    }
+  },
+  "schemaVersion": 1
+}

@@ -75,6 +75,8 @@ MyDesklet.prototype = {
         this.settings.bind("height", "height", this.on_setting_changed);
         this.settings.bind("scroll-wheel-behavior", "scrollWheelBehavior", this._onScrollSettingChanged);
         this.settings.bind("enable-workspace-editing", "enableEditing", this.on_setting_changed);
+        this.settings.bind("enable-workspace-dragging", "enableWorkspaceDragging", this.on_setting_changed);
+        this.settings.bind("drag-hold-delay", "dragHoldDelay");
         this.settings.bind("show-add-tile", "showAddTile", this.on_setting_changed);
         this.settings.bind("confirm-remove", "confirmRemove");
 
@@ -93,6 +95,10 @@ MyDesklet.prototype = {
         this._rebuildTimeout = null;
         this._skipTileClick = false;
         this._skipTileClickTimeout = null;
+        this._press = null;
+        this._pressTimer = null;
+        this._tileDrag = null;
+        this._dragRebuildPending = false;
         this._dragBeginId = 0;
         this._dragEndId = 0;
         this._dragCancelId = 0;
@@ -113,6 +119,8 @@ MyDesklet.prototype = {
 
         this.setContent(this.mainContainer);
         this._connectDragOwnership();
+        this.actor.connect('button-press-event', this._onButtonPressEvent.bind(this));
+        this.actor.connect('motion-event', this._onMotionEvent.bind(this));
 
         this._signalManager.connect(global.window_manager, 'switch-workspace', this._update, this);
 
@@ -138,6 +146,8 @@ MyDesklet.prototype = {
             return;
         this._cleanedUp = true;
 
+        this._cancelPressTimer();
+        this._finishTileDrag(false);
         this._destroyTileMenu();
         this._disconnectDragOwnership();
 
@@ -170,12 +180,14 @@ MyDesklet.prototype = {
         }
     },
 
-    /* Public DND signals only. Never change private draggable state
-     * or synthesize a pointer release. */
+    /* Public DND signals plus the public inhibit field. The long-press tile
+     * drag uses fakeRelease() to take the pointer away from desklet DND, then
+     * restores the previous inhibit value when the drag ends. */
     _connectDragOwnership: function () {
         if (!this._draggable || this._dragBeginId)
             return;
         this._dragBeginId = this._draggable.connect("drag-begin", () => {
+            this._cancelPressTimer();
             this._skipTileClick = true;
         });
         const clearSoon = () => this._clearSkipTileClickSoon();
@@ -215,20 +227,9 @@ MyDesklet.prototype = {
         });
     },
 
-    _tileAtEvent: function (event) {
-        if (!event)
-            return null;
-        let x;
-        let y;
-        try {
-            const coords = event.get_coords();
-            x = coords[0];
-            y = coords[1];
-        } catch (e) {
-            return null;
-        }
+    _tileAtPoint: function (x, y, includeAdd) {
         const tiles = this.buttons ? this.buttons.slice() : [];
-        if (this._addTile)
+        if (includeAdd && this._addTile)
             tiles.push(this._addTile);
         for (let i = 0; i < tiles.length; i++) {
             const actor = tiles[i];
@@ -243,6 +244,237 @@ MyDesklet.prototype = {
         return null;
     },
 
+    _tileAtEvent: function (event) {
+        if (!event)
+            return null;
+        let x;
+        let y;
+        try {
+            const coords = event.get_coords();
+            x = coords[0];
+            y = coords[1];
+        } catch (e) {
+            return null;
+        }
+        return this._tileAtPoint(x, y, true);
+    },
+
+    _cancelPressTimer: function () {
+        if (this._pressTimer) {
+            Mainloop.source_remove(this._pressTimer);
+            this._pressTimer = null;
+        }
+        this._press = null;
+    },
+
+    _onButtonPressEvent: function (actor, event) {
+        if (this._cleanedUp || this._tileDrag ||
+                !this.enableEditing || !this.enableWorkspaceDragging)
+            return false;
+        if (!event || event.get_button() !== 1)
+            return false;
+
+        const coords = event.get_coords();
+        const tile = this._tileAtPoint(coords[0], coords[1], false);
+        if (!tile || tile._isAddTile)
+            return false;
+
+        this._cancelPressTimer();
+        this._press = {
+            tile: tile,
+            index: tile.index,
+            x: coords[0],
+            y: coords[1]
+        };
+        this._pressTimer = Mainloop.timeout_add(
+            Math.max(150, Math.min(1000, parseInt(this.dragHoldDelay, 10) || 350)),
+            () => {
+                this._pressTimer = null;
+                if (!this._press || this._tileDrag)
+                    return false;
+                const press = this._press;
+                this._press = null;
+                this._startTileDrag(press.tile, press.x, press.y);
+                return false;
+            });
+        return false;
+    },
+
+    _onMotionEvent: function (actor, event) {
+        if (!this._press || this._tileDrag || !event)
+            return false;
+        let x;
+        let y;
+        try {
+            const coords = event.get_coords();
+            x = coords[0];
+            y = coords[1];
+        } catch (e) {
+            return false;
+        }
+        const dx = x - this._press.x;
+        const dy = y - this._press.y;
+        if (dx * dx + dy * dy > 64) {
+            this._cancelPressTimer();
+            return false;
+        }
+        const current = this._tileAtPoint(x, y, false);
+        if (current !== this._press.tile)
+            this._cancelPressTimer();
+        return false;
+    },
+
+    _startTileDrag: function (tile, x, y) {
+        if (!tile || !WorkspaceActions || !Main.uiGroup)
+            return;
+        try {
+            const size = tile.get_transformed_size();
+            const ghost = new St.BoxLayout({
+                vertical: true,
+                style_class: 'curb-workspace-grid-drag-ghost'
+            });
+            const label = new St.Label({
+                text: this._getWorkspaceName(tile.index),
+                style_class: 'curb-workspace-grid-drag-label',
+                x_align: Clutter.ActorAlign.CENTER,
+                y_align: Clutter.ActorAlign.CENTER
+            });
+            ghost.add_child(label);
+            ghost.set_size(size[0], size[1]);
+
+            const overlay = new St.Widget({
+                visible: true,
+                style_class: 'curb-workspace-grid-drag-overlay'
+            });
+            overlay.set_reactive(true);
+            overlay.set_position(0, 0);
+            overlay.set_size(global.screen_width, global.screen_height);
+
+            Main.uiGroup.add_actor(overlay);
+            Main.uiGroup.add_actor(ghost);
+
+            const previousInhibit = this._draggable ? this._draggable.inhibit : false;
+            if (this._draggable) {
+                try {
+                    this._draggable.fakeRelease();
+                } catch (e) {}
+                this._draggable.inhibit = true;
+            }
+
+            this._skipTileClick = true;
+            tile.add_style_class_name('curb-workspace-grid-button-dragging');
+
+            this._tileDrag = {
+                tile: tile,
+                fromIndex: tile.index,
+                targetIndex: null,
+                ghost: ghost,
+                overlay: overlay,
+                ghostWidth: size[0],
+                ghostHeight: size[1],
+                previousInhibit: previousInhibit
+            };
+
+            overlay.connect('motion-event', this._onTileDragMotion.bind(this));
+            overlay.connect('button-release-event', this._onTileDragRelease.bind(this));
+            overlay.connect('key-press-event', this._onTileDragKey.bind(this));
+            try {
+                overlay.grab_key_focus();
+            } catch (e) {}
+
+            this._updateTileDrag(x, y);
+        } catch (e) {
+            global.logError(uuid + " could not start tile drag: " + e);
+            this._finishTileDrag(false);
+        }
+    },
+
+    _updateTileDrag: function (x, y) {
+        if (!this._tileDrag)
+            return;
+        const drag = this._tileDrag;
+        try {
+            drag.ghost.set_position(
+                Math.round(x - drag.ghostWidth / 2),
+                Math.round(y - drag.ghostHeight / 2));
+        } catch (e) {}
+
+        const tile = this._tileAtPoint(x, y, false);
+        const target = tile && !tile._isAddTile ? tile.index : null;
+        if (target === drag.targetIndex)
+            return;
+
+        if (drag.targetIndex !== null && this.buttons[drag.targetIndex]) {
+            const old = this.buttons[drag.targetIndex];
+            if (old)
+                old.remove_style_class_name('curb-workspace-grid-button-drop');
+        }
+        drag.targetIndex = target;
+        if (target !== null && this.buttons[target])
+            this.buttons[target].add_style_class_name('curb-workspace-grid-button-drop');
+    },
+
+    _onTileDragMotion: function (actor, event) {
+        try {
+            const coords = event.get_coords();
+            this._updateTileDrag(coords[0], coords[1]);
+        } catch (e) {}
+        return true;
+    },
+
+    _onTileDragRelease: function () {
+        this._finishTileDrag(true);
+        return true;
+    },
+
+    _onTileDragKey: function (actor, event) {
+        if (event && event.get_key_symbol() === Clutter.KEY_Escape) {
+            this._finishTileDrag(false);
+            return true;
+        }
+        return false;
+    },
+
+    _finishTileDrag: function (commit) {
+        const drag = this._tileDrag;
+        if (!drag)
+            return;
+        this._tileDrag = null;
+
+        try {
+            if (drag.targetIndex !== null && this.buttons[drag.targetIndex])
+                this.buttons[drag.targetIndex].remove_style_class_name('curb-workspace-grid-button-drop');
+        } catch (e) {}
+        try {
+            drag.tile.remove_style_class_name('curb-workspace-grid-button-dragging');
+        } catch (e) {}
+        try {
+            if (drag.ghost)
+                drag.ghost.destroy();
+        } catch (e) {}
+        try {
+            if (drag.overlay)
+                drag.overlay.destroy();
+        } catch (e) {}
+        if (this._draggable)
+            this._draggable.inhibit = drag.previousInhibit;
+        this._skipTileClick = true;
+        this._clearSkipTileClickSoon();
+
+        if (commit && drag.targetIndex !== null &&
+                drag.targetIndex !== drag.fromIndex) {
+            if (WorkspaceActions.moveWorkspace(drag.fromIndex, drag.targetIndex)) {
+                this._dragRebuildPending = false;
+                this._onWorkspacesChanged(0);
+                return;
+            }
+        }
+        if (this._dragRebuildPending) {
+            this._dragRebuildPending = false;
+            this._onWorkspacesChanged(0);
+        }
+    },
+
     _activateTile: function (tile) {
         if (!tile)
             return;
@@ -253,6 +485,9 @@ MyDesklet.prototype = {
     },
 
     _onButtonReleaseEvent: function (actor, event) {
+        if (this._tileDrag)
+            return true;
+        this._cancelPressTimer();
         if (this._skipTileClick) {
             this._skipTileClick = false;
             return false;
@@ -660,6 +895,21 @@ MyDesklet.prototype = {
             });
             menu.addMenuItem(renameItem);
 
+            const count = this._getWorkspaceCount();
+            const moveLeft = new PopupMenu.PopupMenuItem(_("Move left"));
+            moveLeft.setSensitive(index > 0);
+            moveLeft.connect('activate', () => {
+                this._onMoveWorkspace(index, index - 1);
+            });
+            menu.addMenuItem(moveLeft);
+
+            const moveRight = new PopupMenu.PopupMenuItem(_("Move right"));
+            moveRight.setSensitive(index + 1 < count);
+            moveRight.connect('activate', () => {
+                this._onMoveWorkspace(index, index + 1);
+            });
+            menu.addMenuItem(moveRight);
+
             const removeItem = new PopupMenu.PopupMenuItem(_("Remove"));
             removeItem.setSensitive(WorkspaceActions.canRemove());
             removeItem.connect('activate', () => {
@@ -751,6 +1001,13 @@ MyDesklet.prototype = {
             RenameDialog.promptRename(current, function (newName) {
                 WorkspaceActions.renameWorkspace(index, newName);
             });
+        });
+    },
+
+    _onMoveWorkspace: function (from, to) {
+        this._deferAction(function () {
+            this._destroyTileMenu();
+            WorkspaceActions.moveWorkspace(from, to);
         });
     },
 
@@ -848,6 +1105,10 @@ MyDesklet.prototype = {
     },
 
     _onWorkspacesChanged: function (delay) {
+        if (this._tileDrag) {
+            this._dragRebuildPending = true;
+            return;
+        }
         // Debounce so a burst of add/remove/rename events causes one rebuild
         if (this._rebuildTimeout) {
             Mainloop.source_remove(this._rebuildTimeout);

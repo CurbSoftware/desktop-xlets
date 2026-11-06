@@ -11,6 +11,14 @@
     "tooltip": "Rename, duplicate or delete panel profiles. Each profile can optionally include desklets.",
     "default": ""
   },
+  "workspace-profiles": {
+    "type": "custom",
+    "file": "workspaceProfilesWidget.py",
+    "widget": "WorkspaceProfilesWidget",
+    "description": "Workspace profiles",
+    "tooltip": "Capture, apply or clear applet and desklet layouts per workspace. Needs the Cinnamon workspace profile patch.",
+    "default": ""
+  },
   "display-info": {
     "type": "custom",
     "file": "displayInfoWidget.py",

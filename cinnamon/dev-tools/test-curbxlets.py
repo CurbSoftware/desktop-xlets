@@ -2,10 +2,12 @@
 """CurbXlets manager, catalog, and installer checks.
 
 Headless unittest suite for the widget window, install and placement
-actions, the Cinnamon / GNOME / KDE catalog, and the versioned AppImage
-name. GTK is realized on the current display and torn down immediately.
-The suite does not enter Gtk.main, and it does not call gsettings,
-gnome-extensions, kpackagetool, or qdbus.
+actions, the Cinnamon / GNOME / KDE catalog, the Cinnamon extension and
+workspace keys, the core manifest and package plan, and the versioned
+AppImage name. GTK is realized on the current display and torn down
+immediately. The suite does not enter Gtk.main, and it does not call
+gsettings, gnome-extensions, kpackagetool, qdbus, apt, pkexec, or the
+network.
 
     python3 cinnamon/dev-tools/test-curbxlets.py
 """
@@ -13,6 +15,7 @@ gnome-extensions, kpackagetool, or qdbus.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -27,7 +30,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 REPO = ROOT.parent
 PUBLISHED_DIR = Path("/home/user/projects/published/curbxlets")
-ASSET = "CurbXlets-1.1.0-x86_64.AppImage"
+ASSET = "CurbXlets-2.0.0-x86_64.AppImage"
 
 CINNAMON_WIDGETS = (
     ("world-clock", "World Clock", "desklet", "desktop",
@@ -132,7 +135,7 @@ class MemorySettings:
 
 def manifest_for(desktops: dict) -> dict:
     return {
-        "bundle": {"name": "CurbSoftware Desktop Widgets", "version": "1.1.0"},
+        "bundle": {"name": "CurbSoftware Desktop Widgets", "version": "2.0.0"},
         "desktops": {
             "cinnamon": list(desktops.get("cinnamon", [])),
             "gnome": list(desktops.get("gnome", [])),
@@ -194,9 +197,17 @@ def write_cinnamon_tree(root: Path, entry: dict) -> Path:
         "name": entry["name"],
         "version": entry["version"],
     }), encoding="utf-8")
-    main = "desklet.js" if entry["kind"] == "desklet" else "applet.js"
+    main = kind_main_file(entry["kind"])
     (source / main).write_text("// tdd\n", encoding="utf-8")
     return source
+
+
+def kind_main_file(kind: str) -> str:
+    if kind == "extension":
+        return "extension.js"
+    if kind == "desklet":
+        return "desklet.js"
+    return "applet.js"
 
 
 def write_gnome_zip(root: Path, entry: dict) -> Path:
@@ -276,6 +287,43 @@ def row_named(window, name: str):
     return matches[0]
 
 
+def notebook_page(notebook, title: str):
+    for index in range(notebook.get_n_pages()):
+        page = notebook.get_nth_page(index)
+        label = notebook.get_tab_label(page)
+        if label is not None and label.get_text() == title:
+            return page
+    raise AssertionError("no notebook page named " + title)
+
+
+def core_manifest(version: str = "6.6.9", marker: str = "1.0.0") -> dict:
+    base = "https://github.com/CurbSoftware/cinnamon/releases/download/v6.6.9-curb1"
+    return {
+        "schemaVersion": 1,
+        "cinnamon": {
+            version: {
+                "version": "6.6.9-curb1",
+                "packages": [
+                    {
+                        "name": "cinnamon",
+                        "file": "cinnamon_6.6.9-curb1_amd64.deb",
+                        "sha256": "a" * 64,
+                        "url": base + "/cinnamon_6.6.9-curb1_amd64.deb",
+                    },
+                    {
+                        "name": "cinnamon-common",
+                        "file": "cinnamon-common_6.6.9-curb1_all.deb",
+                        "sha256": "b" * 64,
+                        "url": base + "/cinnamon-common_6.6.9-curb1_all.deb",
+                    },
+                ],
+                "marker": marker,
+                "minAppImage": "2.0.0",
+            }
+        },
+    }
+
+
 @contextlib.contextmanager
 def open_manager(manifest, desktop, root, **patches):
     """Build the manager window and return before the GTK main loop."""
@@ -322,9 +370,9 @@ def open_manager(manifest, desktop, root, **patches):
 
 
 class AssetName(unittest.TestCase):
-    def test_version_file_is_1_1_0(self):
+    def test_version_file_is_2_0_0(self):
         text = (ROOT / "dev-tools" / "appimage" / "VERSION").read_text(encoding="utf-8")
-        self.assertEqual(text.strip(), "1.1.0")
+        self.assertEqual(text.strip(), "2.0.0")
 
     def test_installer_builder_and_sync_share_the_asset_name(self):
         self.assertEqual(BI.ASSET_NAME, ASSET)
@@ -332,7 +380,7 @@ class AssetName(unittest.TestCase):
         self.assertEqual(PR.bundle_filename(), ASSET)
         self.assertEqual(PR.bundle_filename("x86_64"), ASSET)
         self.assertEqual(SP.APPIMAGE_NAME, ASSET)
-        self.assertEqual(PR.bundle_version(), "1.1.0")
+        self.assertEqual(PR.bundle_version(), "2.0.0")
 
     def test_builder_calls_bundle_filename(self):
         text = (ROOT / "dev-tools" / "ports-release.py").read_text(encoding="utf-8")
@@ -363,7 +411,7 @@ class AssetName(unittest.TestCase):
             manifest = root / "payload" / "manifest.json"
             manifest.parent.mkdir()
             manifest.write_text(
-                json.dumps({"bundle": {"name": "CurbSoftware Desktop Widgets", "version": "1.1.0"}}),
+                json.dumps({"bundle": {"name": "CurbSoftware Desktop Widgets", "version": "2.0.0"}}),
                 encoding="utf-8",
             )
             self.assertEqual(BI._shipped_asset_name(origin), ASSET)
@@ -379,7 +427,7 @@ class AssetName(unittest.TestCase):
             manifest.write_text(json.dumps({"bundle": {"version": "4.5.6"}}), encoding="utf-8")
             self.assertEqual(BI._shipped_asset_name(origin), "CurbXlets-4.5.6-x86_64.AppImage")
 
-    def test_missing_bundle_version_in_the_manifest_uses_1_1_0(self):
+    def test_missing_bundle_version_in_the_manifest_uses_2_0_0(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             origin = root / "usr" / "bin" / "tool.py"
@@ -442,6 +490,10 @@ class Logic(unittest.TestCase):
         self.assertIs(BI.REMOVE_INSTANCE["cinnamon"], BI.remove_instance_cinnamon)
         self.assertIs(BI.REMOVE_INSTANCE["gnome"], BI.remove_instance_gnome)
         self.assertIs(BI.REMOVE_INSTANCE["kde"], BI.remove_instance_kde)
+        self.assertIs(BI.ENABLE["cinnamon"], BI.enable_entry_cinnamon)
+        self.assertIs(BI.ENABLE["gnome"], BI.enable_entry_gnome)
+        self.assertIs(BI.DISABLE["cinnamon"], BI.disable_entry_cinnamon)
+        self.assertIs(BI.DISABLE["gnome"], BI.disable_entry_gnome)
 
     def test_cinnamon_beats_a_later_gnome_token(self):
         env = {"XDG_CURRENT_DESKTOP": "X-Cinnamon:GNOME", "XDG_SESSION_DESKTOP": "plasma"}
@@ -585,11 +637,14 @@ class Logic(unittest.TestCase):
         entry = BI.cinnamon_next_desklet_entry("clock@x", current)
         self.assertEqual(entry, "clock@x:1:100:100")
 
-    def test_applet_position_starts_at_one(self):
-        self.assertEqual(BI.cinnamon_next_applet_entry("names@x", []), "names@x:1:1")
+    def test_applet_position_starts_at_zero(self):
+        self.assertEqual(BI.cinnamon_next_applet_entry("names@x", []), "panel1:right:0:names@x:0")
         self.assertEqual(
-            BI.cinnamon_next_applet_entry("names@x", ["names@x:1:1", "other@x:1:4"]),
-            "names@x:1:5",
+            BI.cinnamon_next_applet_entry(
+                "names@x",
+                ["panel1:right:0:names@x:0", "panel1:right:4:other@x:4"],
+            ),
+            "panel1:right:5:names@x:5",
         )
 
     def test_remove_one_keeps_the_earlier_instance(self):
@@ -598,6 +653,21 @@ class Logic(unittest.TestCase):
         self.assertEqual(
             BI.cinnamon_without_one("a@x", current, all_instances=True),
             ["b@x:1:2"],
+        )
+
+    def test_remove_one_understands_the_panel_form(self):
+        current = [
+            "panel1:right:0:a@x:0",
+            "panel1:right:1:b@x:1",
+            "panel1:right:2:a@x:2",
+        ]
+        self.assertEqual(
+            BI.cinnamon_without_one("a@x", current),
+            ["panel1:right:0:a@x:0", "panel1:right:1:b@x:1"],
+        )
+        self.assertEqual(
+            BI.cinnamon_without_one("a@x", current, all_instances=True),
+            ["panel1:right:1:b@x:1"],
         )
 
     def test_kde_scripts_target_one_surface(self):
@@ -636,6 +706,256 @@ class Logic(unittest.TestCase):
             self.assertIsNone(BI.appimage_path())
 
 
+class CoreManifest(unittest.TestCase):
+    def test_loads_schema_one_manifest(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "core-manifest.json").write_text(
+                json.dumps(core_manifest()), encoding="utf-8")
+            payload = BI.load_core_manifest(root)
+        self.assertIsNotNone(payload)
+        self.assertEqual(payload["schemaVersion"], 1)
+        release = BI.core_release(payload, "6.6.9")
+        self.assertEqual(release["version"], "6.6.9-curb1")
+        self.assertEqual(release["marker"], "1.0.0")
+        self.assertEqual(release["minAppImage"], "2.0.0")
+        self.assertEqual(
+            [package["name"] for package in release["packages"]],
+            ["cinnamon", "cinnamon-common"],
+        )
+
+    def test_missing_manifest_is_none(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            self.assertIsNone(BI.load_core_manifest(Path(temporary)))
+
+    def test_rejects_other_schema_versions(self):
+        payload = core_manifest()
+        payload["schemaVersion"] = 2
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "core-manifest.json").write_text(json.dumps(payload), encoding="utf-8")
+            self.assertIsNone(BI.load_core_manifest(root))
+
+    def test_rejects_broken_json(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "core-manifest.json").write_text("{", encoding="utf-8")
+            self.assertIsNone(BI.load_core_manifest(root))
+
+    def test_manifest_without_cinnamon_section_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "core-manifest.json").write_text(
+                json.dumps({"schemaVersion": 1}), encoding="utf-8")
+            self.assertIsNone(BI.load_core_manifest(root))
+
+    def test_core_release_normalizes_a_package_version(self):
+        release = BI.core_release(core_manifest(), "6.6.9+zena")
+        self.assertIsNotNone(release)
+        self.assertEqual(release["marker"], "1.0.0")
+
+
+class CoreVersionDetection(unittest.TestCase):
+    def test_parses_the_common_output_forms(self):
+        self.assertEqual(BI.parse_cinnamon_version("Cinnamon 6.6.9"), "6.6.9")
+        self.assertEqual(BI.parse_cinnamon_version("6.6.9+zena\n"), "6.6.9")
+        self.assertEqual(BI.parse_cinnamon_version("6.6"), "6.6")
+        self.assertIsNone(BI.parse_cinnamon_version("not a version"))
+
+    def test_prefers_the_cinnamon_binary(self):
+        calls = []
+
+        def fake_run(command, dry=False, cwd=None):
+            calls.append(list(command))
+            return True, "Cinnamon 6.6.9\n"
+
+        with overrides(BI, run=fake_run):
+            version = BI.detect_cinnamon_version()
+        self.assertEqual(version, "6.6.9")
+        self.assertEqual(calls, [["cinnamon", "--version"]])
+
+    def test_falls_back_to_dpkg_query(self):
+        calls = []
+
+        def fake_run(command, dry=False, cwd=None):
+            calls.append(list(command))
+            if command[0] == "cinnamon":
+                return False, ""
+            return True, "6.6.9+zena\n"
+
+        with overrides(BI, run=fake_run):
+            version = BI.detect_cinnamon_version()
+        self.assertEqual(version, "6.6.9")
+        self.assertEqual(calls[1], ["dpkg-query", "-W", "-f=${Version}", "cinnamon"])
+
+    def test_unknown_version(self):
+        with overrides(BI, run=lambda command, dry=False, cwd=None: (False, "")):
+            self.assertIsNone(BI.detect_cinnamon_version())
+
+
+class CoreStatus(unittest.TestCase):
+    PACKAGES = {"cinnamon": "6.6.9-curb1", "cinnamon-common": "6.6.9-curb1"}
+
+    def status(self, version="6.6.9", marker="", packages=None):
+        return BI.core_status(
+            core_manifest(),
+            version=version,
+            marker=marker,
+            packages=self.PACKAGES if packages is None else packages,
+        )
+
+    def test_not_installed(self):
+        self.assertEqual(self.status()["state"], "not installed")
+
+    def test_installed(self):
+        info = self.status(marker="1.0.0")
+        self.assertEqual(info["state"], "installed")
+        self.assertEqual(info["targetVersion"], "6.6.9-curb1")
+
+    def test_update_available(self):
+        self.assertEqual(self.status(marker="0.9.0")["state"], "update available")
+
+    def test_repair_needed_when_a_package_is_missing(self):
+        packages = {"cinnamon": None, "cinnamon-common": "6.6.9-curb1"}
+        self.assertEqual(self.status(marker="1.0.0", packages=packages)["state"], "repair needed")
+
+    def test_repair_needed_when_the_package_version_drifted(self):
+        packages = {"cinnamon": "6.8.0+zena", "cinnamon-common": "6.8.0+zena"}
+        self.assertEqual(self.status(marker="1.0.0", packages=packages)["state"], "repair needed")
+
+    def test_repair_needed_when_stock_packages_replaced_the_patched_ones(self):
+        packages = {"cinnamon": "6.6.9+zena", "cinnamon-common": "6.6.9+zena"}
+        self.assertEqual(self.status(marker="1.0.0", packages=packages)["state"], "repair needed")
+
+    def test_unsupported_version(self):
+        self.assertEqual(self.status(version="6.4.0")["state"], "unsupported version")
+
+    def test_unsupported_without_a_detected_version(self):
+        with overrides(BI, detect_cinnamon_version=lambda: None):
+            info = BI.core_status(core_manifest(), packages=self.PACKAGES)
+        self.assertEqual(info["state"], "unsupported version")
+
+    def test_read_core_marker_reads_the_file(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            marker = Path(temporary) / "VERSION"
+            marker.write_text("1.0.0\n", encoding="utf-8")
+            self.assertEqual(BI.read_core_marker(marker), "1.0.0")
+            marker.unlink()
+            self.assertIsNone(BI.read_core_marker(marker))
+
+
+class CoreDryRun(unittest.TestCase):
+    def capture(self, temporary):
+        commands = []
+        lines = []
+
+        def fake_run(command, dry=False, cwd=None):
+            commands.append((list(command), cwd))
+            return True, ""
+
+        return commands, lines, overrides(
+            BI,
+            run=fake_run,
+            log=lambda message="": lines.append(message),
+            core_cache_root=lambda: Path(temporary),
+        )
+
+    def test_install_prints_downloads_checksum_and_pkexec_commands(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            commands, lines, patch = self.capture(temporary)
+            with patch:
+                passed = BI.core_install(core_manifest(), "6.6.9", True)
+        self.assertTrue(passed)
+        text = "\n".join(lines)
+        self.assertIn("would download: https://github.com/CurbSoftware/cinnamon", text)
+        self.assertIn("would verify sha256: " + "a" * 64, text)
+        commands = [command for command, _cwd in commands]
+        self.assertIn(["apt", "download", "cinnamon", "cinnamon-common"], commands)
+        install = [item for item in commands if item[:4] == ["pkexec", "apt", "install", "-y"]]
+        self.assertEqual(len(install), 1)
+        self.assertIn("--allow-downgrades", install[0])
+        self.assertIn("./cinnamon_6.6.9-curb1_amd64.deb", install[0])
+        self.assertIn("./cinnamon-common_6.6.9-curb1_all.deb", install[0])
+        self.assertIn(
+            ["pkexec", "apt-mark", "hold", "cinnamon", "cinnamon-common"], commands)
+
+    def test_dry_run_does_not_touch_the_network(self):
+        def refuse(*_args, **_kwargs):
+            raise AssertionError("dry run opened the network")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            commands, _lines, patch = self.capture(temporary)
+            with patch, overrides(BI.urllib.request, urlopen=refuse):
+                self.assertTrue(BI.core_install(core_manifest(), "6.6.9", True))
+        self.assertTrue(commands)
+
+    def test_rollback_uses_cached_stock_packages(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stock = Path(temporary) / "stock"
+            stock.mkdir()
+            (stock / "cinnamon_6.6.9+zena_amd64.deb").write_bytes(b"stock")
+            (stock / "cinnamon-common_6.6.9+zena_all.deb").write_bytes(b"stock")
+            commands, _lines, patch = self.capture(temporary)
+            with patch:
+                passed = BI.core_rollback(True)
+        self.assertTrue(passed)
+        commands = [command for command, _cwd in commands]
+        install = [item for item in commands if item[:4] == ["pkexec", "apt", "install", "-y"]]
+        self.assertEqual(len(install), 1)
+        self.assertIn("--allow-downgrades", install[0])
+        self.assertIn("./cinnamon_6.6.9+zena_amd64.deb", install[0])
+        self.assertIn("./cinnamon-common_6.6.9+zena_all.deb", install[0])
+        self.assertIn(
+            ["pkexec", "apt-mark", "unhold", "cinnamon", "cinnamon-common"], commands)
+
+    def test_rollback_without_cache_fails(self):
+        errors = []
+        with tempfile.TemporaryDirectory() as temporary:
+            _commands, _lines, patch = self.capture(temporary)
+            with patch, overrides(BI, err=lambda message: errors.append(message)):
+                passed = BI.core_rollback(True)
+        self.assertFalse(passed)
+        self.assertTrue(any("no cached stock packages" in message for message in errors))
+
+    def test_hold_and_unhold_use_argument_arrays(self):
+        commands, _lines, patch = self.capture(tempfile.gettempdir())
+        with patch:
+            self.assertTrue(BI.core_hold(True))
+            self.assertTrue(BI.core_unhold(True))
+        self.assertEqual(commands[0][0], ["pkexec", "apt-mark", "hold", "cinnamon", "cinnamon-common"])
+        self.assertEqual(commands[1][0], ["pkexec", "apt-mark", "unhold", "cinnamon", "cinnamon-common"])
+
+    def test_sha256_file(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "package.deb"
+            path.write_bytes(b"stock")
+            self.assertEqual(
+                BI.sha256_file(path),
+                hashlib.sha256(b"stock").hexdigest(),
+            )
+
+
+class CoreManifestBuild(unittest.TestCase):
+    def test_build_manifest_carries_the_core_section(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "core-manifest.json"
+            source.write_text(json.dumps(core_manifest()), encoding="utf-8")
+            output = root / "payload"
+            output.mkdir()
+            with overrides(PR, core_manifest_source=lambda: source):
+                path = PR.build_manifest(output)
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            staged = (output / "core-manifest.json").is_file()
+        self.assertEqual(payload["core"]["schemaVersion"], 1)
+        self.assertEqual(payload["core"]["cinnamon"]["6.6.9"]["version"], "6.6.9-curb1")
+        self.assertEqual(
+            [package["name"] for package in payload["core"]["cinnamon"]["6.6.9"]["packages"]],
+            ["cinnamon", "cinnamon-common"],
+        )
+        self.assertTrue(staged)
+
+
 class Catalog(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -649,7 +969,7 @@ class Catalog(unittest.TestCase):
 
     def test_bundle_identity(self):
         self.assertEqual(self.manifest["bundle"]["name"], "CurbSoftware Desktop Widgets")
-        self.assertEqual(self.manifest["bundle"]["version"], "1.1.0")
+        self.assertEqual(self.manifest["bundle"]["version"], "2.0.0")
 
     def test_cinnamon_gnome_and_kde_catalogs(self):
         cinnamon = self.manifest["desktops"]["cinnamon"]
@@ -790,7 +1110,7 @@ class Backend(unittest.TestCase):
         self.assertFalse(BI.cinnamon_target("desklet", entry["uuid"]).exists())
         self.assertEqual(
             self.settings.store[("org.cinnamon", "enabled-applets")],
-            ["%s:1:1" % entry["uuid"]],
+            ["panel1:right:0:%s:0" % entry["uuid"]],
         )
 
     def test_cinnamon_reinstall_replaces_the_tree(self):
@@ -874,6 +1194,99 @@ class Backend(unittest.TestCase):
             self.assertTrue(BI.install_cinnamon(entry, self.payload, False))
         self.assertTrue((BI.cinnamon_target("desklet", entry["uuid"]) / "desklet.js").is_file())
         self.assertTrue(any("gsettings unavailable" in message for message in warnings))
+
+    def test_cinnamon_extension_target_and_enable_disable(self):
+        entry = cinnamon_entry(alias="ext-demo", kind="extension", name="Ext Demo")
+        self.assertEqual(
+            BI.cinnamon_target("extension", entry["uuid"]),
+            self.home / ".local" / "share" / "cinnamon" / "extensions" / entry["uuid"],
+        )
+        write_cinnamon_tree(self.payload, entry)
+        self.assertTrue(BI.install_cinnamon(entry, self.payload, False))
+        target = BI.cinnamon_target("extension", entry["uuid"])
+        self.assertTrue((target / "extension.js").is_file())
+        self.assertEqual(
+            self.settings.store[("org.cinnamon", "enabled-extensions")], [entry["uuid"]])
+        self.assertNotIn(("org.cinnamon", "enabled-applets"), self.settings.store)
+        self.assertNotIn(("org.cinnamon", "enabled-desklets"), self.settings.store)
+        self.assertEqual(
+            BI.cinnamon_enabled_entries("extension", entry["uuid"]), [entry["uuid"]])
+
+        self.assertTrue(BI.cinnamon_disable("extension", entry["uuid"], False))
+        self.assertEqual(self.settings.store[("org.cinnamon", "enabled-extensions")], [])
+        self.assertTrue(BI.cinnamon_enable("extension", entry["uuid"], False))
+        self.assertEqual(
+            self.settings.store[("org.cinnamon", "enabled-extensions")], [entry["uuid"]])
+
+        self.assertTrue(BI.uninstall_cinnamon(entry, False))
+        self.assertFalse(target.exists())
+        self.assertEqual(self.settings.store[("org.cinnamon", "enabled-extensions")], [])
+
+    def test_workspace_applet_add_mirrors_the_first_workspace(self):
+        self.settings.store[("org.cinnamon", "workspace-ids")] = ["ws-a", "ws-b"]
+        self.settings.store[("org.cinnamon", "workspace-applets")] = []
+        uuid = "panel@tdd"
+        self.assertTrue(BI.cinnamon_add_instance("applet", uuid, False))
+        self.assertEqual(
+            self.settings.store[("org.cinnamon", "workspace-applets")],
+            [],
+        )
+        self.assertEqual(
+            self.settings.store[("org.cinnamon", "enabled-applets")],
+            ["panel1:right:0:%s:0" % uuid],
+        )
+        self.assertTrue(BI.cinnamon_add_instance("applet", uuid, False, workspace="ws-b"))
+        self.assertEqual(
+            self.settings.store[("org.cinnamon", "workspace-applets")],
+            ["ws-b:panel1:right:0:%s:1" % uuid],
+        )
+        self.assertEqual(
+            self.settings.store[("org.cinnamon", "enabled-applets")],
+            ["panel1:right:0:%s:0" % uuid],
+        )
+
+    def test_workspace_desklet_add_mirrors_the_first_workspace(self):
+        self.settings.store[("org.cinnamon", "workspace-ids")] = ["ws-a", "ws-b"]
+        self.settings.store[("org.cinnamon", "workspace-desklets")] = []
+        uuid = "clock@tdd"
+        self.assertTrue(BI.cinnamon_add_instance("desklet", uuid, False))
+        self.assertEqual(
+            self.settings.store[("org.cinnamon", "workspace-desklets")],
+            [],
+        )
+        self.assertEqual(
+            self.settings.store[("org.cinnamon", "enabled-desklets")],
+            ["%s:1:100:100" % uuid],
+        )
+        self.assertTrue(BI.cinnamon_add_instance("desklet", uuid, False, workspace="ws-b"))
+        self.assertEqual(
+            self.settings.store[("org.cinnamon", "workspace-desklets")],
+            ["ws-b:%s:2:100:100" % uuid],
+        )
+        self.assertEqual(
+            self.settings.store[("org.cinnamon", "enabled-desklets")],
+            ["%s:1:100:100" % uuid],
+        )
+
+    def test_workspace_remove_clears_both_keys(self):
+        self.settings.store[("org.cinnamon", "workspace-ids")] = ["ws-a"]
+        self.settings.store[("org.cinnamon", "workspace-desklets")] = []
+        uuid = "clock@tdd"
+        self.assertTrue(BI.cinnamon_add_instance("desklet", uuid, False))
+        self.assertTrue(BI.remove_instance_cinnamon(
+            {"kind": "desklet", "uuid": uuid}, False, all_instances=True))
+        self.assertEqual(self.settings.store[("org.cinnamon", "workspace-desklets")], [])
+        self.assertEqual(self.settings.store[("org.cinnamon", "enabled-desklets")], [])
+
+    def test_stock_cinnamon_keeps_the_legacy_keys(self):
+        entry = cinnamon_entry(alias="plain-clock", kind="desklet", name="Plain Clock")
+        write_cinnamon_tree(self.payload, entry)
+        self.assertTrue(BI.install_cinnamon(entry, self.payload, False))
+        self.assertNotIn(("org.cinnamon", "workspace-desklets"), self.settings.store)
+        self.assertEqual(
+            self.settings.store[("org.cinnamon", "enabled-desklets")],
+            ["%s:1:100:100" % entry["uuid"]],
+        )
 
     def test_gnome_install_extracts_the_zip_and_enables_the_uuid(self):
         entry = gnome_entry()
@@ -1046,10 +1459,63 @@ class Backend(unittest.TestCase):
         write_manifest(self.payload, {"cinnamon": [clock], "gnome": [gnome], "kde": [kde]})
         code, stdout, _stderr = self._run_main("--list")
         self.assertEqual(code, 0, stdout)
-        self.assertIn("CurbSoftware Desktop Widgets version 1.1.0", stdout)
+        self.assertIn("CurbSoftware Desktop Widgets version 2.0.0", stdout)
         for desktop in ("cinnamon:", "gnome:", "kde:"):
             self.assertIn(desktop, stdout)
         self.assertEqual(stdout.count("World Clock"), 3)
+
+    def test_cli_core_status_and_dry_run_install(self):
+        (self.payload / "core-manifest.json").write_text(
+            json.dumps(core_manifest()), encoding="utf-8")
+        write_manifest(self.payload, {"cinnamon": []})
+
+        def dry_run(command, dry=False, cwd=None):
+            if dry:
+                BI.log("  would run: " + " ".join(command))
+            return True, ""
+
+        with overrides(
+            BI,
+            detect_cinnamon_version=lambda: "6.6.9",
+            read_core_marker=lambda path=None: "",
+            core_package_versions=lambda names=BI.CORE_PACKAGES: {
+                "cinnamon": "6.6.9+zena",
+                "cinnamon-common": "6.6.9+zena",
+            },
+            run=dry_run,
+        ), overrides(BI.os, geteuid=lambda: 1000):
+            code, stdout, _stderr = self._run_main(
+                "core-status", "--desktop", "cinnamon")
+            self.assertEqual(code, 0, stdout)
+            self.assertIn("Cinnamon version: 6.6.9", stdout)
+            self.assertIn("Core status: not installed", stdout)
+            self.assertIn("cinnamon-common  6.6.9+zena", stdout)
+
+            code, stdout, _stderr = self._run_main(
+                "core-install", "--desktop", "cinnamon", "--dry-run")
+        self.assertEqual(code, 0, stdout)
+        self.assertIn("would run: pkexec apt install -y --allow-downgrades ./cinnamon_6.6.9-curb1_amd64.deb", stdout)
+        self.assertIn("would run: pkexec apt-mark hold cinnamon cinnamon-common", stdout)
+        self.assertIn("Dry run complete, nothing changed", stdout)
+
+    def test_cli_refuses_a_core_that_needs_a_newer_appimage(self):
+        (self.payload / "core-manifest.json").write_text(
+            json.dumps(core_manifest()), encoding="utf-8")
+        payload = manifest_for({"cinnamon": []})
+        payload["bundle"]["version"] = "1.0.0"
+        (self.payload / "manifest.json").write_text(
+            json.dumps(payload), encoding="utf-8")
+        with overrides(
+            BI,
+            detect_cinnamon_version=lambda: "6.6.9",
+            read_core_marker=lambda path=None: "",
+            core_package_versions=lambda names=BI.CORE_PACKAGES: {},
+        ), overrides(BI.os, geteuid=lambda: 1000):
+            code, _stdout, stderr = self._run_main(
+                "core-install", "--desktop", "cinnamon", "--dry-run")
+        self.assertEqual(code, BI.EXIT_FAILED)
+        self.assertIn("needs CurbXlets 2.0.0 or newer", stderr)
+        self.assertIn("this bundle is 1.0.0", stderr)
 
     def test_cli_refuses_root(self):
         write_manifest(self.payload, {"cinnamon": [cinnamon_entry()]})
@@ -1348,6 +1814,104 @@ class ManagerWindow(unittest.TestCase):
             self.assertIn("enabled", text)
             self.assertNotIn("not installed", text)
         self.assertEqual(calls, ["install"])
+
+    def test_cinnamon_core_tab_shows_version_state_and_packages(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "core-manifest.json").write_text(
+                json.dumps(core_manifest()), encoding="utf-8")
+            patches = {
+                "detect_cinnamon_version": lambda: "6.6.9",
+                "read_core_marker": lambda path=None: "",
+                "core_package_versions": lambda names=BI.CORE_PACKAGES: {
+                    "cinnamon": "6.6.9+zena",
+                    "cinnamon-common": "6.6.9+zena",
+                },
+                "cinnamon_enabled_entries": lambda kind, uuid: [],
+            }
+            with open_manager(self.manifest, "cinnamon", root, **patches) as window:
+                self.assertIsInstance(window.list_box, self.Gtk.ListBox)
+                core_page = notebook_page(window.notebook, "Cinnamon Core")
+                labels = [
+                    widget.get_text()
+                    for widget in walk(core_page)
+                    if isinstance(widget, self.Gtk.Label)
+                ]
+                text = "\n".join(labels)
+                self.assertIn("Cinnamon version: 6.6.9", text)
+                self.assertIn("Core status: not installed", text)
+                self.assertIn("cinnamon 6.6.9+zena", text)
+                self.assertIn("cinnamon-common 6.6.9+zena", text)
+                for name in ("Install", "Update", "Repair", "Rollback", "Hold", "Unhold"):
+                    self.assertIsNotNone(button_named(core_page, name))
+                workspace_profiles = button_named(core_page, "Workspace profiles")
+                self.assertIsNotNone(workspace_profiles)
+                calls = []
+                with overrides(
+                    BI,
+                    which=lambda name: "/usr/bin/" + name,
+                ), overrides(BI.subprocess,
+                             Popen=lambda args, **kwargs: calls.append(args)):
+                    workspace_profiles.clicked()
+                self.assertEqual(calls, [["cinnamon-settings", "applets"]])
+
+    def test_other_desktops_have_no_cinnamon_core_tab(self):
+        with open_manager(self.manifest, "gnome", self.root) as window:
+            labels = [
+                widget.get_text()
+                for widget in walk(window.get_child())
+                if isinstance(widget, self.Gtk.Label)
+            ]
+            self.assertNotIn("Cinnamon Core", labels)
+            self.assertEqual(window.notebook.get_n_pages(), 1)
+
+    def test_cinnamon_extension_row_has_enable_and_disable_only(self):
+        entry = cinnamon_entry(alias="ext-demo", kind="extension", name="Ext Demo")
+        manifest = manifest_for({"cinnamon": [entry]})
+        state = {"enabled": False}
+        calls = []
+
+        def enabled_entries(kind, uuid):
+            return [uuid] if state["enabled"] else []
+
+        def enable(kind, uuid, dry):
+            state["enabled"] = True
+            calls.append(("enable", uuid))
+            return True
+
+        def disable(kind, uuid, dry):
+            state["enabled"] = False
+            calls.append(("disable", uuid))
+            return True
+
+        patches = {
+            "FILES_INSTALLED": {
+                "cinnamon": lambda item: True,
+                "gnome": lambda item: False,
+                "kde": lambda item: False,
+            },
+            "cinnamon_enabled_entries": enabled_entries,
+            "cinnamon_enable": enable,
+            "cinnamon_disable": disable,
+        }
+        with open_manager(manifest, "cinnamon", self.root, **patches) as window:
+            row = row_named(window, "Ext Demo")
+            self.assertIn("disabled", row_text(row))
+            self.assertTrue(button_named(row, "Enable").get_sensitive())
+            self.assertFalse(button_named(row, "Disable").get_sensitive())
+            for label in ("Add to desktop", "Add to panel", "Remove instance"):
+                with self.assertRaises(AssertionError):
+                    button_named(row, label)
+            button_named(row, "Enable").clicked()
+            row = row_named(window, "Ext Demo")
+            self.assertIn("enabled", row_text(row))
+            self.assertFalse(button_named(row, "Enable").get_sensitive())
+            self.assertTrue(button_named(row, "Disable").get_sensitive())
+            button_named(row, "Disable").clicked()
+        self.assertEqual(
+            calls,
+            [("enable", "ext-demo@tdd"), ("disable", "ext-demo@tdd")],
+        )
 
 
 if __name__ == "__main__":

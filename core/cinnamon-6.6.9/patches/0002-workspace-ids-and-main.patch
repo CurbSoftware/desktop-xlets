@@ -1,0 +1,235 @@
+diff --git a/data/org.cinnamon.gschema.xml b/data/org.cinnamon.gschema.xml
+index 46d0315..50c9a0d 100644
+--- a/data/org.cinnamon.gschema.xml
++++ b/data/org.cinnamon.gschema.xml
+@@ -47,6 +47,57 @@
+       <description></description>
+     </key>
+ 
++    <key name="workspace-ids" type="as">
++      <default>[]</default>
++      <summary>Stable CurbSoftware workspace IDs</summary>
++      <description>
++        Stable IDs aligned to workspace indices. Do not edit manually.
++      </description>
++    </key>
++
++    <key name="workspace-applets" type="as">
++      <default>[]</default>
++      <summary>Workspace-scoped applet definitions</summary>
++      <description>
++        Applet entries scoped by stable workspace ID. Format:
++        workspaceId:panelN:zone:order:uuid:instanceId[:overrides].
++      </description>
++    </key>
++
++    <key name="workspace-desklets" type="as">
++      <default>[]</default>
++      <summary>Workspace-scoped desklet definitions</summary>
++      <description>
++        Desklet entries scoped by stable workspace ID. Format:
++        workspaceId:uuid:instanceId:x:y.
++      </description>
++    </key>
++
++    <key name="workspace-global-visibility" type="as">
++      <default>[]</default>
++      <summary>Per-workspace visibility overrides for global applets</summary>
++      <description>
++        Entries use workspaceId:uuid:instanceId:hidden.
++      </description>
++    </key>
++
++    <key name="active-workspace-id" type="s">
++      <default>''</default>
++      <summary>Stable ID of the active workspace</summary>
++      <description>
++        Updated by Cinnamon when the active workspace changes. Do not edit
++        manually.
++      </description>
++    </key>
++
++    <key name="workspace-panels-version" type="s">
++      <default>''</default>
++      <summary>CurbSoftware workspace panels core version</summary>
++      <description>
++        Version marker for the workspace-scoped panel and xlet support.
++      </description>
++    </key>
++
+     <key name="enabled-applets" type="as">
+       <default>['panel1:left:0:menu@cinnamon.org', 'panel1:left:1:separator@cinnamon.org', 'panel1:left:2:grouped-window-list@cinnamon.org', 'panel1:right:0:systray@cinnamon.org', 'panel1:right:1:xapp-status@cinnamon.org', 'panel1:right:2:notifications@cinnamon.org', 'panel1:right:3:printers@cinnamon.org', 'panel1:right:4:removable-drives@cinnamon.org', 'panel1:right:5:keyboard@cinnamon.org', 'panel1:right:6:favorites@cinnamon.org', 'panel1:right:7:network@cinnamon.org', 'panel1:right:8:sound@cinnamon.org', 'panel1:right:9:power@cinnamon.org', 'panel1:right:10:calendar@cinnamon.org', 'panel1:right:11:cornerbar@cinnamon.org']</default>
+       <summary>Uuids of applets to enable</summary>
+diff --git a/js/ui/main.js b/js/ui/main.js
+index b2f7d88..dec2732 100644
+--- a/js/ui/main.js
++++ b/js/ui/main.js
+@@ -128,6 +128,7 @@ const Settings = imports.ui.settings;
+ const Systray = imports.ui.systray;
+ const Accessibility = imports.ui.accessibility;
+ const ModalDialog = imports.ui.modalDialog;
++const WorkspaceState = imports.ui.workspaceState;
+ const InputMethod = imports.misc.inputMethod;
+ const ScreenRecorder = imports.ui.screenRecorder;
+ const {GesturesManager} = imports.ui.gestures.gesturesManager;
+@@ -190,6 +191,9 @@ var pointerSwitcher = null;
+ var gesturesManager = null;
+ var keyboardManager = null;
+ var workspace_names = [];
++var workspace_ids = [];
++var _workspaceObjects = [];
++var _activeWorkspaceId = "";
+ 
+ var applet_side = St.Side.TOP; // Kept to maintain compatibility. Doesn't seem to be used anywhere
+ var deskletContainer = null;
+@@ -493,6 +497,8 @@ function start() {
+         workspace_names = wmSettings.get_strv("workspace-names");
+     });
+ 
++    _initWorkspaceIds();
++
+     global.display.connect('gl-video-memory-purged', loadTheme);
+ 
+     gpuOffloadHelper = XApp.GpuOffloadHelper.get();
+@@ -526,6 +532,7 @@ function start() {
+         SearchProviderManager.init()
+     ]).then(function() {
+         createLookingGlass();
++        _publishActiveWorkspaceId();
+ 
+         a11yHandler = new Accessibility.A11yHandler();
+ 
+@@ -710,6 +717,133 @@ function hasDefaultWorkspaceName(index) {
+     return getWorkspaceName(index) == _makeDefaultWorkspaceName(index);
+ }
+ 
++/* ------------------------------------------------------------------ *
++ * Stable workspace IDs and workspace-scoped xlets
++ * ------------------------------------------------------------------ */
++
++function _currentWorkspaceObjects() {
++    let out = [];
++    let count = global.workspace_manager.n_workspaces;
++    for (let i = 0; i < count; i++) {
++        let workspace = global.workspace_manager.get_workspace_by_index(i);
++        if (workspace)
++            out.push(workspace);
++    }
++    return out;
++}
++
++function _syncWorkspaceIds() {
++    let objects = _currentWorkspaceObjects();
++    let ids = WorkspaceState.reorderIdsByObjects(
++        workspace_ids, _workspaceObjects, objects,
++        WorkspaceState.makeWorkspaceId);
++    let changed = JSON.stringify(ids) !== JSON.stringify(workspace_ids);
++    workspace_ids = ids;
++    _workspaceObjects = objects;
++    if (changed)
++        global.settings.set_strv(WorkspaceState.WORKSPACE_IDS_KEY, ids);
++    return ids;
++}
++
++function getWorkspaceIds() {
++    return workspace_ids.slice();
++}
++
++function getWorkspaceId(index) {
++    let i = parseInt(index, 10);
++    return Number.isInteger(i) && i >= 0 && i < workspace_ids.length
++        ? workspace_ids[i] : "";
++}
++
++function getWorkspaceIndexById(workspaceId) {
++    return workspace_ids.indexOf(workspaceId);
++}
++
++function getActiveWorkspaceId() {
++    return getWorkspaceId(global.workspace_manager.get_active_workspace_index());
++}
++
++function _publishActiveWorkspaceId() {
++    let workspaceId = getActiveWorkspaceId();
++    _activeWorkspaceId = workspaceId;
++    if (workspaceId)
++        global.settings.set_string(WorkspaceState.ACTIVE_WORKSPACE_ID_KEY, workspaceId);
++
++    if (AppletManager && typeof AppletManager.setActiveWorkspace === "function")
++        AppletManager.setActiveWorkspace(workspaceId);
++    if (DeskletManager && typeof DeskletManager.setActiveWorkspace === "function")
++        DeskletManager.setActiveWorkspace(workspaceId);
++}
++
++function _initWorkspaceIds() {
++    workspace_ids = global.settings.get_strv(WorkspaceState.WORKSPACE_IDS_KEY);
++    _workspaceObjects = _currentWorkspaceObjects();
++    _syncWorkspaceIds();
++
++    global.workspace_manager.connect("workspace-added", () => {
++        _syncWorkspaceIds();
++        _publishActiveWorkspaceId();
++    });
++    global.workspace_manager.connect("workspace-removed", () => {
++        _syncWorkspaceIds();
++        _publishActiveWorkspaceId();
++    });
++    global.workspace_manager.connect("workspaces-reordered", () => {
++        _syncWorkspaceIds();
++        _publishActiveWorkspaceId();
++    });
++    global.workspace_manager.connect("active-workspace-changed", () => {
++        _publishActiveWorkspaceId();
++    });
++    _publishActiveWorkspaceId();
++}
++
++/**
++ * reorderWorkspace:
++ * @from (int): source workspace index
++ * @to (int): target workspace index
++ *
++ * Reorders the workspace object, its user-facing name, and its stable ID in
++ * one operation. Returns false on invalid input or failure.
++ */
++function reorderWorkspace(from, to) {
++    let source = parseInt(from, 10);
++    let target = parseInt(to, 10);
++    let count = global.workspace_manager.n_workspaces;
++    if (!Number.isInteger(source) || !Number.isInteger(target) ||
++        source < 0 || target < 0 || source >= count || target >= count ||
++        source === target)
++        return false;
++
++    let workspace = global.workspace_manager.get_workspace_by_index(source);
++    if (!workspace)
++        return false;
++
++    let names = WorkspaceState.reorderNames(workspace_names, source, target, count);
++    try {
++        global.workspace_manager.reorder_workspace(workspace, target);
++    } catch (e) {
++        global.logError("reorderWorkspace failed", e);
++        return false;
++    }
++
++    try {
++        workspace_names = names;
++        wmSettings.set_strv("workspace-names", names);
++    } catch (e) {
++        global.logError("reorderWorkspace could not write names", e);
++        try {
++            global.workspace_manager.reorder_workspace(workspace, source);
++        } catch (ignored) {
++        }
++        return false;
++    }
++
++    _syncWorkspaceIds();
++    _publishActiveWorkspaceId();
++    return true;
++}
++
+ function _addWorkspace() {
+     global.workspace_manager.append_new_workspace(false, global.get_current_time());
+     return true;

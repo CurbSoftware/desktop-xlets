@@ -526,6 +526,38 @@ BUNDLE_NAME = "curb-desktop-widgets"
 APPIMAGETOOL_URL = ("https://github.com/AppImage/appimagetool/releases/download/"
                     "continuous/appimagetool-x86_64.AppImage")
 PANEL_ALIASES = {"workspace-names", "command-launcher", "panel-profiles"}
+CORE_MANIFEST_NAME = "core-manifest.json"
+CORE_MANIFEST_SOURCES = (
+    ROOT / CORE_MANIFEST_NAME,
+    Path(__file__).resolve().parent / CORE_MANIFEST_NAME,
+    APPIMAGE_ASSETS / CORE_MANIFEST_NAME,
+)
+
+
+def core_manifest_source() -> Path | None:
+    """The checked-in core manifest, if this tree carries one."""
+    for path in CORE_MANIFEST_SOURCES:
+        if path.is_file():
+            return path
+    return None
+
+
+def read_core_manifest() -> dict | None:
+    source = core_manifest_source()
+    if source is None:
+        return None
+    payload = json.loads(source.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("core manifest must be a schemaVersion 1 object")
+    try:
+        schema = int(payload.get("schemaVersion"))
+    except (TypeError, ValueError):
+        raise ValueError("core manifest must be a schemaVersion 1 object")
+    if schema != 1:
+        raise ValueError("core manifest must be a schemaVersion 1 object")
+    if not isinstance(payload.get("cinnamon"), dict):
+        raise ValueError("core manifest is missing the cinnamon section")
+    return payload
 
 
 def widget_surface(alias: str) -> str:
@@ -603,6 +635,12 @@ def build_manifest(output_dir: Path) -> Path | None:
         "bundle": {"name": "CurbSoftware Desktop Widgets", "version": bundle_version()},
         "desktops": desktops,
     }
+    core_source = core_manifest_source()
+    if core_source is not None:
+        core = read_core_manifest()
+        if core is not None:
+            manifest["core"] = core
+            shutil.copy2(core_source, output_dir / CORE_MANIFEST_NAME)
     path = output_dir / "manifest.json"
     path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return path
@@ -658,6 +696,12 @@ def build_bundle(output_dir: Path, appimagetool_arg: Path | None, arch: str) -> 
                 shutil.copytree(entry, target)
             else:
                 shutil.copy2(entry, target)
+
+    core_source = core_manifest_source()
+    if core_source is not None:
+        core_target = appdir / "payload" / CORE_MANIFEST_NAME
+        shutil.copy2(core_source, core_target)
+        say("  BUILT " + display_path(core_target))
 
     manifest = build_manifest(appdir / "payload")
     if manifest is None:
