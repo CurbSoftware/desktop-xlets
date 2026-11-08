@@ -98,6 +98,28 @@ function projectRectInto(rect, desktop, target) {
     };
 }
 
+/** Clips a rectangle to [0, 0, width, height]. Null if nothing remains. */
+function clipToBounds(rect, width, height) {
+    const source = normalizeRect(rect);
+    const boundsWidth = Math.max(0, _number(width, 0));
+    const boundsHeight = Math.max(0, _number(height, 0));
+    if (!source.width || !source.height || !boundsWidth || !boundsHeight)
+        return null;
+
+    const left = Math.max(source.x, 0);
+    const top = Math.max(source.y, 0);
+    const right = Math.min(source.x + source.width, boundsWidth);
+    const bottom = Math.min(source.y + source.height, boundsHeight);
+    if (right <= left || bottom <= top)
+        return null;
+    return {
+        x: left,
+        y: top,
+        width: right - left,
+        height: bottom - top
+    };
+}
+
 /** Returns centered icon geometry only when icon fully fits inside window. */
 function iconRect(windowRect, iconSize) {
     if (!windowRect)
