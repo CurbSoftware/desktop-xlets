@@ -10,12 +10,16 @@
 
 The applet inherits from `Applet.Applet`. Its actor is horizontal on top and
 bottom panels and vertical on left and right panels. Each workspace is a real
-focusable `St.Button`. Primary click activates that workspace. The applet's
-standard right-click menu owns Expo, add, rename, and remove actions.
+focusable `St.Button`. Primary click activates that workspace. Right-click
+opens the applet context menu, following the Workspace switcher: Expo, add,
+remove, then About, Configure, and Remove. Rename current workspace is the
+extra item. The rename dialog opens from that item, not from the press.
 
 Horizontal label width shrinks against panel length and workspace count. A
-36-workspace strip stays bounded while full names remain in tooltips. Vertical
-panels use readable Unicode-safe name prefixes within panel width.
+36-workspace strip stays bounded while full names remain in tooltips. Those
+tooltips open above the button so a bottom panel does not push them off the
+screen. Vertical panels use readable Unicode-safe name prefixes within panel
+width.
 
 Workspace add, remove, reorder, rename, orientation, and panel-height changes
 queue one `Mainloop.timeout_add(0)` rebuild. Never use `idle_add` for this UI.

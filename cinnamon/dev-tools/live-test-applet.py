@@ -188,9 +188,10 @@ eq("exactly one active button", a('A.buttons.filter(function(b){return '
    '(b.get_style_pseudo_class()||"").indexOf("outlined")!==-1;}).length'), 1)
 items = a('A._applet_context_menu._getMenuItems().map(function(i){'
           'return i.label ? i.label.get_text() : "---";})')
-eq("workspace actions use native context menu", items[:4],
-   ["Manage workspaces (Expo)", "Add workspace", "Rename current workspace",
-    "Remove current workspace"])
+eq("workspace actions use native context menu", items,
+   ["Manage workspaces (Expo)", "Add a new workspace", "Rename current workspace",
+    "Remove the current workspace", "---", "About...", "Configure...",
+    "Remove 'In Panel Workspace Name'"])
 
 # ------------------------------------------------------------------ #
 suite("dense and vertical labels")
@@ -251,31 +252,27 @@ eq("name committed", js(f'imports.ui.main.getWorkspaceName({NEW_INDEX})'), "From
 eq("applet button follows", a(f'A.buttons[{NEW_INDEX}].get_child().get_text()'), "FromApplet")
 
 # ------------------------------------------------------------------ #
-suite("right-click rename on a workspace button")
+suite("right-click opens the context menu")
 # ------------------------------------------------------------------ #
 
 modals_before = open_modals()
-names_before = gs_get("org.cinnamon.desktop.wm.preferences", "workspace-names")
+a("A._applet_context_menu.close(false); true")
+eq("menu starts closed", a("A._applet_context_menu.isOpen"), False)
 eq("left press falls through", a('A._onWorkspaceButtonPress(A.buttons[0],'
    '{get_button: function(){return 1;}})'), False)
+eq("left press left the menu closed", a("A._applet_context_menu.isOpen"), False)
 eq("left press opened no dialog", open_modals(), modals_before)
-a('A._onWorkspaceButtonPress(A.buttons[0], {get_button: function(){return 3;}}); true')
-wait_for(lambda: open_modals() == modals_before + 1, "the rename dialog to appear")
-eq("right press pushed dialog", open_modals(), modals_before + 1)
-js('let s=imports.ui.main.modalActorFocusStack; let dlg=s[s.length-1].actor;'
-   'dlg._entry.set_text("RightClicked");'
-   'let bs=dlg.buttonLayout.get_children();'
-   'for (let i=0;i<bs.length;i++) if (bs[i].label==="Rename") bs[i].emit("clicked", 1);'
-   'true')
-wait_for(lambda: open_modals() == modals_before, "the right-click dialog to close")
-eq("right-click renamed workspace 0", js('imports.ui.main.getWorkspaceName(0)'),
-   "RightClicked")
-eq("button 0 follows", a('A.buttons[0].get_child().get_text()'), "RightClicked")
-# Workspace 0 survives the later removal suites, so restore the names array
-# as this suite found it (earlier suites may have set names of their own).
-gs_set("org.cinnamon.desktop.wm.preferences", "workspace-names", names_before)
-wait_for(lambda: a('A.buttons[0].get_child().get_text()') != "RightClicked",
-         "the restored name to refresh")
+eq("right press handled", a('A._onWorkspaceButtonPress(A.buttons[0],'
+   '{get_button: function(){return 3;}})'), True)
+eq("right press opened the context menu", a("A._applet_context_menu.isOpen"), True)
+eq("right press opened no rename dialog",
+   a("imports.ui.main.modalActorFocusStack.some(function(entry){"
+     "return entry.actor && entry.actor._entry && "
+     "entry.actor._entry.style_class==='curb-workspace-rename-entry';})"),
+   False)
+a("A._applet_context_menu.close(false); true")
+eq("menu closed", a("A._applet_context_menu.isOpen"), False)
+eq("menu grab released", open_modals(), modals_before)
 
 # ------------------------------------------------------------------ #
 suite("display modes")
