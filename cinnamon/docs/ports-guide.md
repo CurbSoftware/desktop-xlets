@@ -1,5 +1,9 @@
 # Ports guide: GNOME and KDE
 
+> **Frozen as of 2026-12-09.** The project is Cinnamon on Linux Mint only.
+> Do not add features, run tests, build the bundle, or publish these ports.
+> This guide is kept for history only.
+
 How the Cinnamon xlets are ported to GNOME Shell and KDE Plasma, and how
 everything ships in one bundle AppImage. The Cinnamon originals and their
 Spices pipeline are unchanged; this guide covers only the new trees.

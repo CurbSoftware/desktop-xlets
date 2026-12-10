@@ -139,12 +139,12 @@ Then run test apps with `DISPLAY=:10 your-test-app`.
 | `live-test-xlet-smoke.py` | Reload smoke test for enabled xlets without a dedicated live matrix |
 | `spices-release.py` | Check, test, build, and officially validate independent Spices submissions |
 | `release-spice.sh` | One-spice wrapper around the complete release gate |
-| `sync-spice-project.py` | Sync standalone per-spice Git repos and prepare one-spice registry branches |
-| `publish-spices.sh` | Clone or create each standalone repo under `../xlets`, then sync, commit, and push to origin main |
-| `submit-spice.sh` | Fork and clone the registry on demand, run all gates, push the branch, open the PR |
-| `ports-release.py` | Check, test, build the GNOME and KDE ports, and assemble the bundle AppImage |
-| `sync-port-project.py` | Sync standalone GNOME/KDE repos and the AppImage product repo |
-| `publish-ports.sh` | Clone or create each port repo under `../ports`, then sync, commit, and push |
+| `sync-spice-project.py` | Sync standalone per-spice Git repos. Registry preparation is retired |
+| `publish-spices.sh` | Clone or create each standalone repo under `../xlets`, then sync, commit, push, and release |
+| `submit-spice.sh` | Retired: registry submissions are not used |
+| `ports-release.py` | Frozen: GNOME/KDE ports and the bundle AppImage |
+| `sync-port-project.py` | Frozen: standalone GNOME/KDE and AppImage repos |
+| `publish-ports.sh` | Frozen: GNOME/KDE and AppImage publishing |
 | `bundle-installer.py` | AppImage manager: detect desktop, install, place instances, uninstall, self-update |
 | `test-bundle-installer.py` | Headless tests for the manager helpers |
 | `gen-tz-table.py` | Generate the KDE timezone table from the host zoneinfo database |
@@ -306,7 +306,10 @@ tail -f ~/.xsession-errors | grep -i cinnamon
 - Use a VM to test risky changes
 - Wrap initialization code in try/catch
 
-## GNOME and KDE port tools
+## GNOME and KDE port tools (frozen)
+
+Frozen as of 2026-12-09. Do not run these tools. The section below is kept
+for history only.
 
 The `gnome-*@curbsoftware/` and `kde-*/` trees build with `ports-release.py`,
 which parallels `spices-release.py` (same subcommands, same gates) for the

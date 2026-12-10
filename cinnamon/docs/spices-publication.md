@@ -1,5 +1,10 @@
 # Cinnamon Spices release flow
 
+> **Retired as of 2026-12-09.** Nothing is submitted to the Cinnamon Spices
+> registry. Publishing goes to the project's own standalone repositories and
+> releases through `publish-spices.sh`. The registry steps below are kept for
+> history only.
+
 This monorepo stays the development source. Release artifacts are generated
 from it. Each candidate is submitted in its own pull request to either
 `linuxmint/cinnamon-spices-desklets` or `linuxmint/cinnamon-spices-applets`.

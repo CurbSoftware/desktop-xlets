@@ -16,8 +16,7 @@ Do NOT use em-dashes ever. Do not use the "—" symbol anywhere. Change code or 
 - Reload Cinnamon: `cinnamon --replace &`
 - View logs: `tail -f ~/.xsession-errors`
 - Open settings: `cinnamon-settings desklets extension-uuid`
-- GNOME and KDE ports: `python3 dev-tools/ports-release.py list|check|test|build|bundle`
-- Publish GNOME/KDE/AppImage repos: `./dev-tools/publish-ports.sh` (parent `~/projects/cinnamon/ports/`)
+- GNOME/KDE ports and the cross-desktop AppImage are frozen; see the frozen ports section below.
 
 ## Workspace panels core
 
@@ -27,8 +26,8 @@ The Cinnamon 6.6.9 workspace panel patch series lives in
 with `./core/cinnamon-6.6.9/build-deb.sh`. The build writes
 `cinnamon/core-manifest.json` for the CurbXlets AppImage.
 
-Stage one GitHub Release with the AppImage, core packages, per-xlet
-archives, manifests, and checksums:
+The bundle is frozen with the ports. Do not run it without explicit approval
+for a Cinnamon-only release.
 
 ```bash
 python3 dev-tools/ports-release.py bundle
@@ -47,7 +46,7 @@ Headless checks still run on the host. `core/README.md` lists the supported
 versions and independent install paths.
 
 Work on this feature on the `feat/cinnamon-workspace-panels` branch. Do not
-start GNOME or KDE parity work until the Cinnamon acceptance matrix passes.
+start GNOME or KDE parity work; those ports are frozen.
 
 ## Memory Leak Prevention
 
@@ -77,19 +76,8 @@ start GNOME or KDE parity work until the Cinnamon acceptance matrix passes.
 - Mainloop timeout callback MUST return `false` to prevent repeat execution
 - `global.workspace_manager.get_active_workspace_index()` returns 0-based index
 
-## GNOME and KDE Ports
+## GNOME and KDE Ports (frozen)
 
-- Trees: `gnome-<family>@curbsoftware/` (GNOME Shell 45+ ESM) and
-  `kde-<family>/` (Plasma 6 QML). Separate codebases per desktop; pure
-  logic is copied per tree with parallel tests, never imported across
-  trees.
-- GNOME GObject subclasses MUST use `GObject.registerClass`.
-- GNOME settings: JSON in `~/.config/<uuid>/settings.json` via the
-  tree's `lib/store.js`; no gschema.
-- KDE timezone data: only from `dev-tools/gen-tz-table.py` output
-  (`tzdata.js`), never hand written. QML cannot spawn commands or
-  write files; document the seam and degrade with an explanation.
-- Version bump on every functional change: `metadata.json` `version`
-  (GNOME) or `KPlugin.Version` (KDE).
-- No em-dashes, no emojis; `ports-release.py check` enforces it.
-- Standalone port repos: `./dev-tools/publish-ports.sh` into `~/projects/cinnamon/ports/`.
+The project is Cinnamon on Linux Mint only as of 2026-12-09. The GNOME and
+KDE trees stay for history but are frozen: no new features, tests, builds,
+or publishing. Do not run `ports-release.py` or `publish-ports.sh`.

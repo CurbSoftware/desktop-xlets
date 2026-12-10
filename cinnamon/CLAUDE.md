@@ -131,12 +131,10 @@ python3 dev-tools/test-bundle-installer.py # AppImage manager helpers (headless)
 
 ### Release and Publish
 ```bash
-./dev-tools/release-spice.sh <alias>   # build one Spices tree + deterministic zip into dist/spices/
+./dev-tools/release-spice.sh <alias>   # build one Spices-layout tree + zip into dist/spices/
 python3 dev-tools/spices-release.py    # the builder itself: layout checks, gates, zip
-python3 dev-tools/sync-spice-project.py publish|prepare-pr|submit
+python3 dev-tools/sync-spice-project.py publish
 ./dev-tools/publish-spices.sh          # wrapper: sync + commit + push + cut a release per xlet
-./dev-tools/publish-ports.sh           # GNOME/KDE standalone repos + AppImage product repo
-./dev-tools/submit-spice.sh <alias>    # wrapper: registry branch + PR for one spice
 ```
 Other helpers: `dev-tools/make-icons.py` (regenerate the shared icon set),
 `dev-tools/start-sandbox.sh` (throwaway session), `dev-tools/vm-screenshot.sh`
@@ -235,54 +233,18 @@ cinnamon-settings desklets '<uuid>'        # open settings directly (or applets)
   not out of this repo. Develop with `install-extensions.sh -m symlink` and the
   question never comes up.
 
-## GNOME and KDE Ports
+## GNOME and KDE Ports (frozen)
 
-The same xlet families ship as GNOME Shell extensions
-(`gnome-<family>@curbsoftware/`) and KDE Plasma plasmoids
-(`kde-<family>/`). Separate codebases per desktop, by decision.
+The project is Cinnamon on Linux Mint only as of 2026-12-09. The GNOME,
+KDE, and cross-desktop AppImage trees stay in the repo for history but are
+frozen: do not add features, run their tests, build their bundles, or
+publish them. Do not run `ports-release.py` or `publish-ports.sh`.
 
-Rules for the port trees:
+## Publishing
 
-- GNOME: Shell 45+ ESM only (`import St from 'gi://St'`,
-  `resource:///org/gnome/shell/...`). GObject subclasses
-  (PanelMenu.Button, ModalDialog) MUST go through
-  `GObject.registerClass`, or they crash on construction, not on
-  load. Settings are JSON in `~/.config/<uuid>/settings.json` via the
-  tree's `lib/store.js`, never gschema.
-- Pure logic lives in `lib/` (GNOME, ESM) or `contents/ui/lib/*.js`
-  (KDE, `.pragma library`) and is copied into each tree, never
-  imported across trees. Parallel headless tests keep the copies
-  honest; changing a pure module means changing every copy plus its
-  tests.
-- KDE: timezone offsets come from the generated table
-  (`dev-tools/gen-tz-table.py --out <tree>/contents/ui/lib/tzdata.js`),
-  never hand written; the table covers 2020 to 2050 and clamps past
-  it. QML cannot spawn commands or write files; anything needing that
-  goes through a documented seam and degrades with an explanation.
-- Version discipline mirrors Cinnamon: bump `metadata.json` `version`
-  (GNOME) or `KPlugin.Version` (KDE) on every functional change.
-- No em-dashes and no emojis anywhere; `ports-release.py check` gates
-  every port tree for them.
-
-Commands:
-
-```bash
-python3 dev-tools/ports-release.py list | check | test | build | bundle
-./dev-tools/publish-ports.sh --dry-run
-```
-
-`bundle` also stages the Cinnamon payload and builds
-`dist/ports/curb-desktop-widgets-x86_64.AppImage`, the one-download
-manager for all three desktops (GUI by default; CLI `install`,
-`uninstall`, `status`, `add-instance`, `update`; refuses to run as
-root). Publish individual GNOME/KDE repos with `./dev-tools/publish-ports.sh`
-into `~/projects/cinnamon/ports/`. The Cinnamon Spices pipeline is
-untouched by the ports. Full reference: `docs/ports-guide.md`.
-
-## Spices Publication
-
-The full submission manual is `docs/spices-publication.md` - follow it for
-new submissions. Summary of the flow:
+Publishing goes to the project's own standalone repositories only. Do not
+submit anything to the Linux Mint Cinnamon Spices registry;
+`submit-spice.sh` and `prepare-pr` are not used.
 
 - This monorepo (flat layout) is the dev home; each shipped xlet ALSO has a
   standalone repo under CurbSoftware holding the Spices layout
@@ -291,19 +253,11 @@ new submissions. Summary of the flow:
   in `~/projects/cinnamon/xlets/<name>/` (one git repo per xlet, named
   like its GitHub repo); never edit them by hand, a `.monorepo-sync.json`
   manifest guards them.
-- `./dev-tools/publish-spices.sh` clones or creates each standalone repo,
-  syncs the generated tree from here, commits, and pushes to `origin main`.
-- `./dev-tools/publish-ports.sh` does the same for GNOME extensions, Plasma
-  plasmoids, and the AppImage product repo under `~/projects/cinnamon/ports/`.
-- `./dev-tools/submit-spice.sh <alias>` forks and shallow-clones the registry
-  on demand, runs every gate (tests, official `validate-spice`,
-  `cinnamon-spices-makepot` canonicality), pushes branch
-  `<alias>-spices-submission` off `upstream/master` to fork
-  `RobertAlexanderH/cinnamon-spices-{desklets,applets}`, and opens one PR per
-  UUID against `linuxmint`. Sync any pot changes back here.
-- Post-merge: bump `metadata.json` `version` on every functional change;
-  NEVER edit `last-edited` (the website pipeline owns it); watch for issues
-  titled `spice name: description`.
+- `./dev-tools/publish-spices.sh <alias>` clones or creates each standalone
+  repo, syncs the generated tree from here, commits, pushes to
+  `origin main`, and cuts a GitHub release for the current version.
+- Bump `metadata.json` `version` on every functional change. Never edit
+  `last-edited`.
 
 <!-- imported-from: codex:project:instructions -->
 # AGENTS.md

@@ -1,6 +1,13 @@
 # Desktop xlets
 
-Applets, desklets, and desktop widgets for Cinnamon, GNOME, and KDE.
+Cinnamon applets and desklets for Linux Mint. Frozen GNOME and KDE ports are
+kept for history.
+
+## Scope
+
+Cinnamon on Linux Mint only, as of 2026-12-09. The GNOME, KDE, and
+cross-desktop AppImage trees are frozen and kept for history. No new work,
+tests, or releases for those ports.
 
 Each folder keeps the history of the repository it came from, including that folder's own README and license. This repository does not apply one license to every project.
 
