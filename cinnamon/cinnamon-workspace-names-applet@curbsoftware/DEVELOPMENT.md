@@ -12,8 +12,9 @@ The applet inherits from `Applet.Applet`. Its actor is horizontal on top and
 bottom panels and vertical on left and right panels. Each workspace is a real
 focusable `St.Button`. Primary click activates that workspace. Right-click
 opens the applet context menu, following the Workspace switcher: Expo, add,
-remove, then About, Configure, and Remove. Rename current workspace is the
-extra item. The rename dialog opens from that item, not from the press.
+remove, then About, Configure, and Remove. Rename workspace is the extra
+item: a submenu listing every workspace by number and name. Choosing one
+opens the rename dialog for that workspace, not from the press.
 
 Horizontal label width shrinks against panel length and workspace count. A
 36-workspace strip stays bounded while full names remain in tooltips. Those

@@ -91,7 +91,7 @@ or fixed rows and columns, and add, remove, and rename from a per-tile menu.
 ### In Panel Workspace Name (applet)
 
 Panel applet showing the current workspace name (name, number, or both), with
-a menu that lists workspaces and can add, rename, or remove the current one.
+a menu that can add or remove the current workspace and rename any workspace.
 Derived from `workspace-name@willurd`; `info.json` keeps `original_author`
 and the Spices pull request must say so.
 

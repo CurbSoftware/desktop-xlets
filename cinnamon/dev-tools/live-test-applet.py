@@ -189,7 +189,7 @@ eq("exactly one active button", a('A.buttons.filter(function(b){return '
 items = a('A._applet_context_menu._getMenuItems().map(function(i){'
           'return i.label ? i.label.get_text() : "---";})')
 eq("workspace actions use native context menu", items,
-   ["Manage workspaces (Expo)", "Add a new workspace", "Rename current workspace",
+   ["Manage workspaces (Expo)", "Add a new workspace", "Rename workspace",
     "Remove the current workspace", "---", "About...", "Configure...",
     "Remove 'In Panel Workspace Name'"])
 
@@ -235,13 +235,29 @@ eq("button picked up the external rename",
    a(f'A.buttons[{NEW_INDEX}].get_child().get_text()'), "AppletRenamed")
 
 # ------------------------------------------------------------------ #
-suite("rename from the applet menu")
+suite("rename a non-active workspace from the submenu")
 # ------------------------------------------------------------------ #
 
+NON_ACTIVE = 0
+a(f'WA.activateWorkspaceByIndex({NON_ACTIVE}); true')
+time.sleep(0.4)
+eq("target workspace is not active",
+   js("global.workspace_manager.get_active_workspace_index()"), NON_ACTIVE)
+
+names = a('Array.from({length: WA.getWorkspaceCount()}, function(_, i) {'
+          'return WA.getWorkspaceName(i); })')
+eq("submenu lists every workspace",
+   a('A._renameMenuItem.menu._getMenuItems().map(function(i){'
+     'return i.label.get_text();})'),
+   [f"Workspace {i + 1}: {name}" for i, name in enumerate(names)])
+
 modals_before = open_modals()
-a(f'A._onRenameWorkspace({NEW_INDEX}); true')
+a(f'A._renameMenuItem.menu._getMenuItems()[{NEW_INDEX}].activate(); true')
 wait_for(lambda: open_modals() == modals_before + 1, "the rename dialog to appear")
 eq("dialog pushed", open_modals(), modals_before + 1)
+eq("dialog targets the selected workspace",
+   js('let s=imports.ui.main.modalActorFocusStack;'
+      's[s.length-1].actor._entry.get_text()'), "AppletRenamed")
 js('let s=imports.ui.main.modalActorFocusStack; let dlg=s[s.length-1].actor;'
    'dlg._entry.set_text("FromApplet");'
    'let bs=dlg.buttonLayout.get_children();'
@@ -249,7 +265,13 @@ js('let s=imports.ui.main.modalActorFocusStack; let dlg=s[s.length-1].actor;'
    'true')
 wait_for(lambda: open_modals() == modals_before, "the rename dialog to close")
 eq("name committed", js(f'imports.ui.main.getWorkspaceName({NEW_INDEX})'), "FromApplet")
+eq("active workspace did not change",
+   js("global.workspace_manager.get_active_workspace_index()"), NON_ACTIVE)
 eq("applet button follows", a(f'A.buttons[{NEW_INDEX}].get_child().get_text()'), "FromApplet")
+eq("no action source leaked", a('A._actionSources.length'), 0)
+
+a(f'WA.activateWorkspaceByIndex({NEW_INDEX}); true')
+time.sleep(0.4)
 
 # ------------------------------------------------------------------ #
 suite("right-click opens the context menu")

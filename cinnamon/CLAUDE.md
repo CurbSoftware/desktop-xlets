@@ -27,7 +27,7 @@ This is a Cinnamon extensions monorepo containing workspace management and clock
 
 #### In Panel Workspace Name Applet (`cinnamon-workspace-names-applet@curbsoftware/`)
 - Panel applet showing the current workspace name (name / number / both)
-- Menu lists all workspaces and can add, rename or remove the current one
+- Menu can add or remove the current workspace and rename any workspace
 - Demonstrates workspace event handling and name retrieval patterns
 
 Both xlets share two modules, **duplicated verbatim** in each directory because
