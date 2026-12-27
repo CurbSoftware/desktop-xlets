@@ -650,7 +650,7 @@ eq("first-run menu rows", items,
    ["No profiles saved yet.",
     "Save your current panel layout to create one.", "---",
     "Save current layout…", "Restore previous layout", "Configure…",
-    "Restart Cinnamon"])
+    "Workspace profiles…", "Restart Cinnamon"])
 check("no title row and no status rows",
       "Panel Profiles" not in items and
       not any(l.startswith("Current:") or l.startswith("Displays:")

@@ -340,9 +340,11 @@ function _readbackMatchesDuringPanelTransition(key, stored, live, panelIds) {
     const liveFiltered = _filterPanelScopedValue(key, live, panelIds);
     if (storedFiltered === null || liveFiltered === null)
         return false;
-    const expected = canonicalizeKeyValue(key, stored);
-    return canonicalizeKeyValue(key, storedFiltered) === expected &&
-        canonicalizeKeyValue(key, liveFiltered) === expected;
+    /* Leftover rows for a panel this snapshot does not declare, such as a
+     * monitor that used to have a panel, must not block the comparison.
+     * Judge only the target-panel rows on both sides. */
+    return canonicalizeKeyValue(key, storedFiltered) ===
+        canonicalizeKeyValue(key, liveFiltered);
 }
 
 /**

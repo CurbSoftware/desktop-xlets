@@ -531,6 +531,41 @@ check("readback mismatch warns", restored.warnings.some(function (w) {
         stubbornVerdict.mismatchedKeys.indexOf("panels-height") !== -1,
         JSON.stringify(stubbornVerdict));
 
+    /* A leftover row for a panel id that is not in panels-enabled, plus
+     * Cinnamon still showing the retiring panel, must still pass readback
+     * when every target-panel row matches. */
+    (function () {
+        const leftoverTarget = JSON.parse(JSON.stringify(target));
+        leftoverTarget.cinnamonSettings["panels-height"] = {
+            type: "as",
+            value: CS.variantToString(V("['2:30', '4:40']"))
+        };
+        leftoverTarget.cinnamonSettings["panels-autohide"] = {
+            type: "as",
+            value: CS.variantToString(V("['2:1', '4:false']"))
+        };
+        const leftoverProvider = fakeProvider(baseState(), { readbackOverrides: {
+            "panels-autohide": "['2:1', '1:1', '4:false']",
+            "panels-show-delay": "['2:0', '1:0']",
+            "panels-hide-delay": "['2:0', '1:0']",
+            "panels-height": "['2:30', '1:28', '4:40']",
+            "panel-zone-icon-sizes":
+                "'[{\"panelId\":2,\"left\":0,\"center\":0,\"right\":0}," +
+                "{\"panelId\":1,\"left\":0,\"center\":0,\"right\":0}]'",
+            "panel-zone-symbolic-icon-sizes":
+                "'[{\"panelId\":2,\"left\":16,\"center\":16,\"right\":16}," +
+                "{\"panelId\":1,\"left\":16,\"center\":16,\"right\":16}]'",
+            "panel-zone-text-sizes":
+                "'[{\"panelId\":2,\"left\":0.9,\"center\":0.9,\"right\":0.9}," +
+                "{\"panelId\":1,\"left\":0.9,\"center\":0.9,\"right\":0.9}]'"
+        }});
+        inject(leftoverProvider);
+        const leftoverTransition =
+            CS.restoreSettingsExceptEnabledApplets(leftoverTarget);
+        check("leftover undeclared panel rows still pass pre-deletion readback",
+            leftoverTransition.ok, JSON.stringify(leftoverTransition.warnings));
+    })();
+
     /* Fingerprints follow the same rule, or a deleting profile would verify
      * and then show as modified the moment Cinnamon re-added its rows. */
     const orphaned = JSON.parse(JSON.stringify(target));
