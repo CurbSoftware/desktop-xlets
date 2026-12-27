@@ -381,8 +381,24 @@ def _valid_profile(profile, profile_id):
 # Settings and file helpers
 # ----------------------------------------------------------------------
 
-def _read_strv(settings, key):
+def _schema_has_key(settings, key):
+    """GLib aborts the process on a missing key, so probe the schema first."""
     if settings is None:
+        return False
+    try:
+        schema = settings.props.settings_schema
+        if schema is not None:
+            return bool(schema.has_key(key))
+    except Exception:
+        pass
+    try:
+        return key in list(settings.list_keys())
+    except Exception:
+        return False
+
+
+def _read_strv(settings, key):
+    if settings is None or not _schema_has_key(settings, key):
         return None
     try:
         value = settings.get_value(key)
@@ -397,6 +413,8 @@ def _read_strv(settings, key):
 
 
 def _write_strv(settings, key, values):
+    if not _schema_has_key(settings, key):
+        raise RuntimeError(key + " is not installed")
     settings.set_value(key, GLib.Variant("as", list(values)))
 
 

@@ -575,9 +575,10 @@ check("menu created", d('!!D._tileMenu') is True)
 check("menu is open", d('D._tileMenu.isOpen') is True)
 items = d('D._tileMenu._getMenuItems().map(function(i){'
           'return i.label ? i.label.get_text() : "---";})')
-eq("menu items", items, ["Rename...", "Remove", "---", "Add workspace"])
+eq("menu items", items,
+   ["Rename...", "Move left", "Move right", "Remove", "---", "Add workspace"])
 check("Remove is sensitive with >1 workspace",
-      d('D._tileMenu._getMenuItems()[1].actor.reactive') is True)
+      d('D._tileMenu._getMenuItems()[3].actor.reactive') is True)
 
 d(f'D._openTileMenu(D.buttons[0]); true')
 settle(0.2)
@@ -695,7 +696,10 @@ check("+ tile hidden at the ceiling",
         '.filter(function(c){return c.kind==="add";}).length') == 0)
 eq("all 36 tiles rendered", d('D.buttons.length'), 36)
 
-d('D.displayType="visual"; D._rebuildGrid(); true')
+# The user's saved layout may be a short fixed grid. Dense preview checks
+# need auto layout, otherwise 36 cells collapse and the desklet falls back
+# to name buttons.
+d('D.layoutMode="auto"; D.displayType="visual"; D._rebuildGrid(); true')
 settle(0.5)
 dense = d('D.buttons.map(function(b){let p=b.get_child().get_children()[0];'
           'return {width:p.width,height:p.height,preview:'
@@ -704,12 +708,25 @@ eq("dense mode keeps one preview per workspace",
    sum(1 for item in dense if item["preview"]), 36)
 check("dense previews have positive size",
       all(item["width"] > 0 and item["height"] > 0 for item in dense), dense[:4])
+# The old renderer clamped every preview to 48x32. A short desklet must be
+# allowed to draw a smaller preview instead of forcing that floor.
+floor_height = d('D.height')
+d('D.height=250; D.mainContainer.set_height(250); D._rebuildGrid(); true')
+settle(0.4)
+small = d('D.buttons.map(function(b){let p=b.get_child().get_children()[0];'
+          'return {width:p.width,height:p.height,preview:'
+          'p.get_style_class_name()==="curb-workspace-grid-preview"};})')
 check("dense previews are not forced to 48 by 32",
-      any(item["width"] < 48 or item["height"] < 32 for item in dense), dense[:4])
+      all(item["preview"] for item in small) and
+      any(item["width"] < 48 or item["height"] < 32 for item in small),
+      small[:4])
+d(f'D.height={floor_height}; D.mainContainer.set_height({floor_height});'
+  'D._rebuildGrid(); true')
+settle(0.3)
 assert_grid_contained("36-workspace layout")
 orig_width = d('D.width')
 orig_height = d('D.height')
-d('D.width=200; D.height=200; D.mainContainer.set_width(200);'
+d('D.layoutMode="auto"; D.width=200; D.height=200; D.mainContainer.set_width(200);'
   'D.mainContainer.set_height(200); D._rebuildGrid(); true')
 settle(0.4)
 eq("tiny dense grid falls back to bounded name buttons",
@@ -763,7 +780,10 @@ assert_grid_contained("fixed one-column layout")
 suite("desktop preview mode")
 # ------------------------------------------------------------------ #
 
-d('D.displayType="visual"; D._rebuildGrid(); true')
+# The previous suite leaves a 1x1 fixed grid, which is too short for
+# previews. Restore a layout that can actually show them.
+d(f'D.layoutMode={json.dumps(orig_mode)}; D.fixedRows={orig_rows};'
+  f'D.fixedCols={orig_cols}; D.displayType="visual"; D._rebuildGrid(); true')
 settle(0.4)
 eq("one preview per workspace",
    d('D.buttons.map(function(b){return b.get_child().get_children().filter(function(c){'
